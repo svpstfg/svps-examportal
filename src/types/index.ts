@@ -36,6 +36,8 @@ export interface Question {
   explanationImage?: string;
   /** Optional teacher-defined lesson-plan / learning-outcome category. */
   lessonPlanCategory?: string;
+  /** Teacher-assigned difficulty tag for analytics. */
+  difficulty?: 'easy' | 'medium' | 'hard';
 }
 
 export interface Test {
@@ -54,6 +56,10 @@ export interface Test {
   closeAfterSchedule?: boolean;
   singleAttempt?: boolean;
   negativeMarking?: number;
+  /** Track tab switches / fullscreen exits during the exam. */
+  enableProctoring?: boolean;
+  /** Students may retake this test in practice mode. */
+  allowPractice?: boolean;
 }
 
 export interface StudentEnrollment {
