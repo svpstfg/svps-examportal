@@ -15,6 +15,13 @@
       "when": 1788891841615,
       "tag": "0001_add_student_date_of_birth",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793468144087,
+      "tag": "0002_phase2_practice_proctoring_bookmarks",
+      "breakpoints": true
     }
   ]
 }
