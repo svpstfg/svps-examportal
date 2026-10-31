@@ -567,6 +567,33 @@ export type Database = {
           },
         ]
       }
+      student_bookmarks: {
+        Row: {
+          created_at: string
+          id: string
+          question: Json
+          question_index: number
+          student_id: string
+          test_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          question: Json
+          question_index: number
+          student_id: string
+          test_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          question?: Json
+          question_index?: number
+          student_id?: string
+          test_id?: string
+        }
+        Relationships: []
+      }
       student_enrollments: {
         Row: {
           class_id: string
@@ -725,6 +752,7 @@ export type Database = {
           completed_at: string
           created_at: string
           id: string
+          proctoring: Json | null
           question_times: number[]
           score: number
           status: string
@@ -737,6 +765,7 @@ export type Database = {
           completed_at?: string
           created_at?: string
           id?: string
+          proctoring?: Json | null
           question_times?: number[]
           score: number
           status?: string
@@ -749,6 +778,7 @@ export type Database = {
           completed_at?: string
           created_at?: string
           id?: string
+          proctoring?: Json | null
           question_times?: number[]
           score?: number
           status?: string
@@ -775,10 +805,12 @@ export type Database = {
       }
       tests: {
         Row: {
+          allow_practice: boolean
           chapter_id: string
           close_after_schedule: boolean
           created_at: string
           duration: number
+          enable_proctoring: boolean
           id: string
           is_locked: boolean
           is_pro: boolean
@@ -794,10 +826,12 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          allow_practice?: boolean
           chapter_id: string
           close_after_schedule?: boolean
           created_at?: string
           duration: number
+          enable_proctoring?: boolean
           id?: string
           is_locked?: boolean
           is_pro?: boolean
@@ -813,10 +847,12 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          allow_practice?: boolean
           chapter_id?: string
           close_after_schedule?: boolean
           created_at?: string
           duration?: number
+          enable_proctoring?: boolean
           id?: string
           is_locked?: boolean
           is_pro?: boolean
