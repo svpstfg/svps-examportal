@@ -995,10 +995,17 @@ export const StudentDashboard = () => {
   const newProTests = readyTests.filter(test => test.isPro && !test.isScheduled && !attempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "proTests"));
   const freeTests = newFreeTests;
   const proTests = newProTests;
-  const showNewTab = availableTests.some((test) => isTestTabEnabled(test, "newTests"));
-  const showProTab = availableTests.some((test) => isTestTabEnabled(test, "proTests"));
-  const showScheduledTab = availableTests.some((test) => isTestTabEnabled(test, "scheduledTests"));
-  const showCompletedTab = availableTests.some((test) => isTestTabEnabled(test, "completedTests"));
+  // Tab visibility is a teacher setting, not dependent on whether the tab has
+  // a test today. Otherwise an allowed tab disappears and leaves a blank bar.
+  const enrolledTeacherIds = Array.from(new Set(
+    classes.filter((item) => enrolledClassIds.includes(item.id)).map((item) => item.teacherId),
+  ));
+  const isPortalTabEnabled = (tab: "newTests" | "proTests" | "scheduledTests" | "completedTests") =>
+    enrolledTeacherIds.length === 0 || enrolledTeacherIds.some((teacherId) => testTabsByTeacher[teacherId]?.[tab] ?? true);
+  const showNewTab = isPortalTabEnabled("newTests");
+  const showProTab = isPortalTabEnabled("proTests");
+  const showScheduledTab = isPortalTabEnabled("scheduledTests");
+  const showCompletedTab = isPortalTabEnabled("completedTests");
   // If teachers hide New Tests, take students straight to Scheduled Tests before Pro/Done.
   const initialTestTab = showNewTab ? "free" : showScheduledTab ? "scheduled" : showProTab ? "pro" : "completed";
 
@@ -1583,7 +1590,7 @@ export const StudentDashboard = () => {
             </CardHeader>
             <CardContent>
               <Tabs defaultValue={initialTestTab}>
-                <TabsList className="w-full grid grid-cols-4">
+                <TabsList className="w-full grid" style={{ gridTemplateColumns: `repeat(${[showNewTab, showProTab, showScheduledTab, showCompletedTab].filter(Boolean).length}, minmax(0, 1fr))` }}>
                   {showNewTab && <TabsTrigger value="free">New ({freeTests.length})</TabsTrigger>}
                   {showProTab && <TabsTrigger value="pro">
                     <Crown className="h-3 w-3 mr-1" />
