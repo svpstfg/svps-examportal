@@ -6,7 +6,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles, Flag } from "lucide-react";
 import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles, Flag, Loader2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -260,13 +259,8 @@ export const StudentDashboard = () => {
         setStudent(transformedStudent);
         const studentIds = studentRows.map((item) => item.id);
 
-        // Fetch attempts (student-specific) in parallel with shared content
         // Fetch only the fields this screen needs. All requests start together.
         const sharedPromise = Promise.all([
-          supabase.from('classes').select('*').order('created_at', { ascending: false }),
-          supabase.from('courses').select('*').order('created_at', { ascending: false }),
-          supabase.from('chapters').select('*').order('created_at', { ascending: false }),
-          supabase.from('tests').select('*').order('created_at', { ascending: false }),
           supabase.from('classes').select('id, name, description, teacher_id, created_at, student_count, invite_code').order('created_at', { ascending: false }),
           supabase.from('courses').select('id, name, description, class_id, chapter_count, created_at').order('created_at', { ascending: false }),
           supabase.from('chapters').select('id, name, description, course_id, test_count').order('created_at', { ascending: false }),
@@ -274,7 +268,6 @@ export const StudentDashboard = () => {
         ]);
         const attemptsPromise = supabase
           .from('test_attempts')
-          .select('*')
           .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status')
           .eq('student_id', studentData.id)
           .eq('status', 'completed')
@@ -283,9 +276,6 @@ export const StudentDashboard = () => {
           .from('student_enrollments')
           .select('student_id, class_id, tier, subscription_expires_at')
           .in('student_id', studentIds);
-
-        // Render dashboard ASAP — don't block on full data load
-        setLoading(false);
 
         const [classesRes, coursesRes, chaptersRes, testsRes] = await sharedPromise;
         const attemptsRes = await attemptsPromise;
@@ -403,12 +393,6 @@ export const StudentDashboard = () => {
             }])));
           }
         }
-
-        setClasses(transformedClasses);
-        setCourses(transformedCourses);
-        setChapters(transformedChapters);
-        setTests(transformedTests);
-        setAttempts(transformedAttempts);
 
         // Approved (unused) re-exam permissions
         const { data: grantRows } = await supabase
@@ -1009,10 +993,6 @@ export const StudentDashboard = () => {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <div className="text-lg font-medium">Loading Student Dashboard...</div>
-          <div className="text-sm text-muted-foreground">Fetching your tests and assignments</div>
         <div className="flex flex-col items-center gap-3 rounded-xl border bg-card px-8 py-7 shadow-sm">
           <Loader2 className="h-9 w-9 animate-spin text-primary" aria-label="Loading" />
           <div className="text-lg font-semibold">Loading your dashboard</div>
@@ -1153,7 +1133,6 @@ export const StudentDashboard = () => {
                         onClick={() => setCurrentQuestionIndex(index)}
                         disabled={isSubmitting}
                         className={`relative h-10 p-0 font-semibold ${
-                          current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success/10 text-success-foreground' : 'bg-muted/30'
                           current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success text-success-foreground hover:bg-success/90' : 'bg-muted/30'
                         }`}
                       >
@@ -1164,7 +1143,6 @@ export const StudentDashboard = () => {
                   })}
                 </div>
                 <div className="mt-4 space-y-2 text-xs text-muted-foreground">
-                  <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success/10" /> Answered</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success" /> Answered</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-warning bg-warning/15" /> Marked for review</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border bg-muted/30" /> Not answered</p>
