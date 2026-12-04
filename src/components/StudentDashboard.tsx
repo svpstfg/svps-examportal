@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles, Flag, Loader2 } from "lucide-react";
+import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles, Flag, Loader2, Printer } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
@@ -140,6 +140,11 @@ export const StudentDashboard = () => {
     } finally {
       setDownloadingPdf(false);
     }
+  };
+
+  const handlePrintResult = () => {
+    if (!resultRef.current) return;
+    window.print();
   };
 
 
@@ -1177,12 +1182,16 @@ export const StudentDashboard = () => {
                   <span className="hidden sm:inline">AI Report</span>
                 </Button>
               )}
+              <Button onClick={handlePrintResult} variant="outline" size="sm" className="mr-2" title="Print result">
+                <Printer className="h-4 w-4 sm:mr-2" />
+                <span className="hidden sm:inline">Print</span>
+              </Button>
               <Button onClick={handleDownloadResultPdf} disabled={downloadingPdf} variant="outline" size="sm" title="Download as PDF">
                 <Download className="h-4 w-4 sm:mr-2" />
                 <span className="hidden sm:inline">{downloadingPdf ? "Preparing..." : "Download as PDF"}</span>
               </Button>
             </div>
-            <div ref={resultRef} className="bg-background">
+            <div ref={resultRef} className="student-result-print bg-background">
             <Card className="mb-6">
               <CardHeader className="text-center">
                 <div className="w-16 h-16 bg-success/10 rounded-full flex items-center justify-center mx-auto mb-4">
