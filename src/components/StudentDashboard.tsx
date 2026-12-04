@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles } from "lucide-react";
+import { Clock, BookOpen, Play, CheckCircle, AlertCircle, Trophy, Target, GraduationCap, User, LogOut, Calendar, FileText, Lock, Crown, Download, Sparkles, Flag } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
@@ -81,6 +81,7 @@ export const StudentDashboard = () => {
   const [currentTest, setCurrentTest] = useState<Test | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<number[]>([]);
+  const [markedQuestions, setMarkedQuestions] = useState<number[]>([]);
   const [timeLeft, setTimeLeft] = useState(0);
   const [isTestActive, setIsTestActive] = useState(false);
   const [showResults, setShowResults] = useState(false);
@@ -418,6 +419,7 @@ export const StudentDashboard = () => {
             currentIndex: currentQuestionIndex,
             timeLeft,
             questionTimes: questionTimesRef.current.slice(0, currentTest.questions.length),
+            markedQuestions,
             savedAt: Date.now(),
           })
         );
@@ -428,7 +430,7 @@ export const StudentDashboard = () => {
     save();
     const id = setInterval(save, 10_000);
     return () => clearInterval(id);
-  }, [isTestActive, currentTest, student, selectedAnswers, currentQuestionIndex, timeLeft]);
+  }, [isTestActive, currentTest, student, selectedAnswers, markedQuestions, currentQuestionIndex, timeLeft]);
 
   // Track time spent per question while the test is active.
   useEffect(() => {
@@ -562,6 +564,7 @@ export const StudentDashboard = () => {
     let savedIndex = 0;
     let savedTimeLeft = test.duration * 60;
     let savedQuestionTimes: number[] = [];
+    let savedMarkedQuestions: number[] = [];
     if (student) {
       try {
         const raw = localStorage.getItem(RESUME_KEY(student.id, test.id));
@@ -582,6 +585,9 @@ export const StudentDashboard = () => {
               savedIndex = Math.min(saved.currentIndex || 0, test.questions.length - 1);
               savedTimeLeft = saved.timeLeft;
               savedQuestionTimes = Array.isArray(saved.questionTimes) ? saved.questionTimes : [];
+              savedMarkedQuestions = Array.isArray(saved.markedQuestions)
+                ? saved.markedQuestions.filter((index: unknown) => Number.isInteger(index) && Number(index) >= 0 && Number(index) < test.questions.length).map(Number)
+                : [];
               toast.success('Resumed your previous attempt');
             } else {
               localStorage.removeItem(RESUME_KEY(student.id, test.id));
@@ -610,6 +616,7 @@ export const StudentDashboard = () => {
     setCurrentTest(test);
     setCurrentQuestionIndex(savedIndex);
     setSelectedAnswers(savedAnswers || new Array(test.questions.length).fill(-1));
+    setMarkedQuestions(savedMarkedQuestions);
     setTimeLeft(savedTimeLeft);
     setIsTestActive(true);
     setShowResults(false);
@@ -621,6 +628,12 @@ export const StudentDashboard = () => {
     const newAnswers = [...selectedAnswers];
     newAnswers[currentQuestionIndex] = answerIndex;
     setSelectedAnswers(newAnswers);
+  };
+
+  const toggleQuestionMark = () => {
+    setMarkedQuestions((current) => current.includes(currentQuestionIndex)
+      ? current.filter((index) => index !== currentQuestionIndex)
+      : [...current, currentQuestionIndex]);
   };
 
   const handleNextQuestion = () => {
@@ -994,7 +1007,7 @@ export const StudentDashboard = () => {
     return (
       <div className="min-h-screen bg-background">
         <div className="container mx-auto px-4 py-8">
-          <div className="max-w-4xl mx-auto">
+          <div className="max-w-6xl mx-auto">
             <Card className="mb-6">
               <CardHeader>
                 <div className="flex items-center justify-between">
@@ -1017,6 +1030,7 @@ export const StudentDashboard = () => {
               </CardHeader>
             </Card>
 
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_260px]">
             <Card>
               <CardHeader>
                 <CardTitle className="text-xl"><RichTextDisplay content={question.question} as="div" /></CardTitle>
@@ -1037,7 +1051,7 @@ export const StudentDashboard = () => {
                   ))}
                 </div>
 
-                <div className="flex justify-between pt-6">
+                <div className="flex flex-wrap justify-between gap-3 pt-6">
                   <Button 
                     variant="outline" 
                     onClick={handlePreviousQuestion}
@@ -1046,7 +1060,16 @@ export const StudentDashboard = () => {
                     Previous
                   </Button>
                   
-                  <div className="flex space-x-3">
+                  <div className="flex flex-wrap gap-3">
+                    <Button
+                      variant={markedQuestions.includes(currentQuestionIndex) ? "default" : "outline"}
+                      className={markedQuestions.includes(currentQuestionIndex) ? "bg-warning text-warning-foreground hover:bg-warning/90" : ""}
+                      onClick={toggleQuestionMark}
+                      disabled={isSubmitting}
+                    >
+                      <Flag className="mr-2 h-4 w-4" />
+                      {markedQuestions.includes(currentQuestionIndex) ? "Marked" : "Mark for review"}
+                    </Button>
                     {currentQuestionIndex === currentTest.questions.length - 1 ? (
                       <Button 
                         onClick={handleSubmitTest}
@@ -1064,6 +1087,43 @@ export const StudentDashboard = () => {
                 </div>
               </CardContent>
             </Card>
+            <Card className="h-fit lg:sticky lg:top-6">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base"><Flag className="h-4 w-4 text-warning" /> Question palette</CardTitle>
+                <CardDescription>{markedQuestions.length} marked for review</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-5 gap-2">
+                  {currentTest.questions.map((_, index) => {
+                    const answered = isAnswered(selectedAnswers[index]);
+                    const marked = markedQuestions.includes(index);
+                    const current = index === currentQuestionIndex;
+                    return (
+                      <Button
+                        key={index}
+                        size="sm"
+                        variant="outline"
+                        title={`Question ${index + 1}${marked ? ' — marked for review' : ''}${answered ? ' — answered' : ' — not answered'}`}
+                        onClick={() => setCurrentQuestionIndex(index)}
+                        disabled={isSubmitting}
+                        className={`relative h-10 p-0 font-semibold ${
+                          current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success/10 text-success-foreground' : 'bg-muted/30'
+                        }`}
+                      >
+                        {index + 1}
+                        {marked && <Flag className="absolute -right-1 -top-1 h-3 w-3 fill-warning text-warning" />}
+                      </Button>
+                    );
+                  })}
+                </div>
+                <div className="mt-4 space-y-2 text-xs text-muted-foreground">
+                  <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success/10" /> Answered</p>
+                  <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-warning bg-warning/15" /> Marked for review</p>
+                  <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border bg-muted/30" /> Not answered</p>
+                </div>
+              </CardContent>
+            </Card>
+            </div>
           </div>
         </div>
       </div>
