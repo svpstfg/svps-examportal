@@ -239,3 +239,28 @@ All colors MUST be HSL.
 .rich-text-editor table.qb-table td {
   position: relative;
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .student-result-print,
+  .student-result-print * {
+    visibility: visible;
+  }
+
+  .student-result-print {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    padding: 0.75in;
+    background: white !important;
+  }
+
+  .student-result-print .shadow-sm,
+  .student-result-print .shadow,
+  .student-result-print .shadow-md {
+    box-shadow: none !important;
+  }
+}
