@@ -72,6 +72,7 @@ export const StudentDashboard = () => {
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [tests, setTests] = useState<Test[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingProgress, setLoadingProgress] = useState(5);
   const [dataRevision, setDataRevision] = useState(0);
   const [attempts, setAttempts] = useState<TestAttempt[]>([]);
   const [aiReportsByTeacher, setAiReportsByTeacher] = useState<Record<string, boolean>>({});
@@ -145,6 +146,7 @@ export const StudentDashboard = () => {
   // Load data from Supabase
   useEffect(() => {
     const loadData = async () => {
+      setLoadingProgress(5);
       if (!user) {
         setLoading(false);
         return;
@@ -169,6 +171,7 @@ export const StudentDashboard = () => {
         }
 
         const studentData = studentRows && studentRows.length > 0 ? studentRows[0] : null;
+        setLoadingProgress(15);
 
         // If no student profile, check if user is a teacher
         if (!studentData) {
@@ -258,24 +261,27 @@ export const StudentDashboard = () => {
         };
         setStudent(transformedStudent);
         const studentIds = studentRows.map((item) => item.id);
+        const completeLoadStep = () => setLoadingProgress((progress) => Math.min(92, progress + 13));
 
         // Fetch only the fields this screen needs. All requests start together.
         const sharedPromise = Promise.all([
-          supabase.from('classes').select('id, name, description, teacher_id, created_at, student_count, invite_code').order('created_at', { ascending: false }),
-          supabase.from('courses').select('id, name, description, class_id, chapter_count, created_at').order('created_at', { ascending: false }),
-          supabase.from('chapters').select('id, name, description, course_id, test_count').order('created_at', { ascending: false }),
-          supabase.from('tests').select('id, title, duration, chapter_id, questions, created_at, scheduled_date, scheduled_time, is_scheduled, is_pro, is_visible, close_after_schedule, single_attempt, negative_marking').order('created_at', { ascending: false }),
+          supabase.from('classes').select('id, name, description, teacher_id, created_at, student_count, invite_code').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
+          supabase.from('courses').select('id, name, description, class_id, chapter_count, created_at').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
+          supabase.from('chapters').select('id, name, description, course_id, test_count').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
+          supabase.from('tests').select('id, title, duration, chapter_id, questions, created_at, scheduled_date, scheduled_time, is_scheduled, is_pro, is_visible, close_after_schedule, single_attempt, negative_marking').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
         ]);
         const attemptsPromise = supabase
           .from('test_attempts')
           .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status')
           .eq('student_id', studentData.id)
           .eq('status', 'completed')
-          .order('completed_at', { ascending: false });
+          .order('completed_at', { ascending: false })
+          .then((result) => { completeLoadStep(); return result; });
         const enrollmentsPromise = supabase
           .from('student_enrollments')
           .select('student_id, class_id, tier, subscription_expires_at')
-          .in('student_id', studentIds);
+          .in('student_id', studentIds)
+          .then((result) => { completeLoadStep(); return result; });
 
         const [classesRes, coursesRes, chaptersRes, testsRes] = await sharedPromise;
         const attemptsRes = await attemptsPromise;
@@ -370,6 +376,7 @@ export const StudentDashboard = () => {
         setStudentTiers(tiers);
         setSubscriptionExpiry(expiries);
         setSelectedClassId((current) => current !== 'all' && !effectiveClassIds.includes(current) ? 'all' : current);
+        setLoadingProgress(100);
         setLoading(false);
 
         // These secondary settings do not delay the student from seeing tests.
@@ -995,7 +1002,8 @@ export const StudentDashboard = () => {
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex flex-col items-center gap-3 rounded-xl border bg-card px-8 py-7 shadow-sm">
           <Loader2 className="h-9 w-9 animate-spin text-primary" aria-label="Loading" />
-          <div className="text-lg font-semibold">Loading your dashboard</div>
+          <div className="flex w-full items-center justify-between text-lg font-semibold"><span>Loading your dashboard</span><span>{loadingProgress}%</span></div>
+          <Progress value={loadingProgress} className="h-2 w-full" aria-label={`Dashboard loading ${loadingProgress}%`} />
           <div className="text-sm text-muted-foreground">Preparing your tests and learning plan…</div>
         </div>
       </div>
