@@ -1108,7 +1108,6 @@ export const StudentDashboard = () => {
                         disabled={isSubmitting}
                         className={`relative h-10 p-0 font-semibold ${
                           current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success/10 text-success-foreground' : 'bg-muted/30'
-                          current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success text-success-foreground hover:bg-success/90' : 'bg-muted/30'
                         }`}
                       >
                         {index + 1}
@@ -1119,7 +1118,6 @@ export const StudentDashboard = () => {
                 </div>
                 <div className="mt-4 space-y-2 text-xs text-muted-foreground">
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success/10" /> Answered</p>
-                  <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success" /> Answered</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-warning bg-warning/15" /> Marked for review</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border bg-muted/30" /> Not answered</p>
                 </div>
