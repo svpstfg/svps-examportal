@@ -73,6 +73,7 @@ export const StudentDashboard = () => {
   const [tests, setTests] = useState<Test[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(5);
+  const [contentLoadError, setContentLoadError] = useState(false);
   const [dataRevision, setDataRevision] = useState(0);
   const [attempts, setAttempts] = useState<TestAttempt[]>([]);
   const [aiReportsByTeacher, setAiReportsByTeacher] = useState<Record<string, boolean>>({});
@@ -152,6 +153,7 @@ export const StudentDashboard = () => {
   useEffect(() => {
     const loadData = async () => {
       setLoadingProgress(5);
+      setContentLoadError(false);
       if (!user) {
         setLoading(false);
         return;
@@ -297,6 +299,7 @@ export const StudentDashboard = () => {
         if (chaptersRes.error) console.error('Chapters error:', chaptersRes.error);
         if (testsRes.error) console.error('Tests error:', testsRes.error);
         if (attemptsRes.error) console.error('Attempts error:', attemptsRes.error);
+        if (testsRes.error || attemptsRes.error) setContentLoadError(true);
 
         // Transform data
         const transformedClasses: Class[] = classesRes.data?.map(c => ({
@@ -1589,7 +1592,16 @@ export const StudentDashboard = () => {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <Tabs defaultValue={initialTestTab}>
+              {contentLoadError ? (
+                <div className="py-8 text-center">
+                  <AlertCircle className="mx-auto mb-3 h-8 w-8 text-destructive" />
+                  <p className="font-medium">Tests could not be loaded</p>
+                  <p className="mt-1 text-sm text-muted-foreground">Please retry after the database connection issue is resolved.</p>
+                  <Button className="mt-4" variant="outline" onClick={() => setDataRevision((revision) => revision + 1)}>
+                    <RefreshCw className="mr-2 h-4 w-4" /> Retry
+                  </Button>
+                </div>
+              ) : <Tabs defaultValue={initialTestTab}>
                 <TabsList className="w-full grid" style={{ gridTemplateColumns: `repeat(${[showNewTab, showProTab, showScheduledTab, showCompletedTab].filter(Boolean).length}, minmax(0, 1fr))` }}>
                   {showNewTab && <TabsTrigger value="free">New ({freeTests.length})</TabsTrigger>}
                   {showProTab && <TabsTrigger value="pro">
@@ -1788,7 +1800,7 @@ export const StudentDashboard = () => {
                     })
                   )}
                 </TabsContent>}
-              </Tabs>
+              </Tabs>}
             </CardContent>
           </Card>
 
