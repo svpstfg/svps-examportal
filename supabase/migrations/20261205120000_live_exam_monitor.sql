@@ -2,7 +2,11 @@
 ALTER TABLE public.test_attempts
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
   ADD COLUMN IF NOT EXISTS current_question_index integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS exam_session_id text;
+  ADD COLUMN IF NOT EXISTS exam_session_id text,
+  ADD COLUMN IF NOT EXISTS teacher_warning jsonb,
+  ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS session_conflict_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS session_conflict_events jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 DROP TRIGGER IF EXISTS update_test_attempts_updated_at ON public.test_attempts;
 CREATE TRIGGER update_test_attempts_updated_at
