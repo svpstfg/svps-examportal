@@ -1,0 +1,65 @@
+-- Live exam monitor support. Idempotent for SQL Editor/manual application.
+ALTER TABLE public.test_attempts
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS current_question_index integer NOT NULL DEFAULT 0;
+
+DROP TRIGGER IF EXISTS update_test_attempts_updated_at ON public.test_attempts;
+CREATE TRIGGER update_test_attempts_updated_at
+  BEFORE UPDATE ON public.test_attempts
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+CREATE INDEX IF NOT EXISTS test_attempts_live_by_test_idx
+  ON public.test_attempts (test_id, status, updated_at DESC);
+
+GRANT SELECT, UPDATE ON public.test_attempts TO authenticated;
+
+DROP POLICY IF EXISTS "Teachers can monitor their test attempts" ON public.test_attempts;
+CREATE POLICY "Teachers can monitor their test attempts"
+  ON public.test_attempts FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1
+    FROM public.tests t
+    JOIN public.chapters ch ON ch.id = t.chapter_id
+    JOIN public.courses co ON co.id = ch.course_id
+    JOIN public.classes cl ON cl.id = co.class_id
+    WHERE t.id = test_attempts.test_id AND cl.teacher_id = auth.uid()
+  ));
+
+DROP POLICY IF EXISTS "Teachers can force submit their test attempts" ON public.test_attempts;
+CREATE POLICY "Teachers can force submit their test attempts"
+  ON public.test_attempts FOR UPDATE TO authenticated
+  USING (
+    status = 'in_progress'
+    AND EXISTS (
+      SELECT 1
+      FROM public.tests t
+      JOIN public.chapters ch ON ch.id = t.chapter_id
+      JOIN public.courses co ON co.id = ch.course_id
+      JOIN public.classes cl ON cl.id = co.class_id
+      WHERE t.id = test_attempts.test_id AND cl.teacher_id = auth.uid()
+    )
+  )
+  WITH CHECK (
+    status IN ('in_progress', 'completed')
+    AND EXISTS (
+      SELECT 1
+      FROM public.tests t
+      JOIN public.chapters ch ON ch.id = t.chapter_id
+      JOIN public.courses co ON co.id = ch.course_id
+      JOIN public.classes cl ON cl.id = co.class_id
+      WHERE t.id = test_attempts.test_id AND cl.teacher_id = auth.uid()
+    )
+  );
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime')
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_publication_tables
+       WHERE pubname = 'supabase_realtime'
+         AND schemaname = 'public'
+         AND tablename = 'test_attempts'
+     ) THEN
+    EXECUTE 'ALTER PUBLICATION supabase_realtime ADD TABLE public.test_attempts';
+  END IF;
+END $$;
