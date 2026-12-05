@@ -87,6 +87,12 @@ export const StudentDashboard = () => {
   const [portalTitlesByTeacher, setPortalTitlesByTeacher] = useState<Record<string, string>>({});
   const [testTabsByTeacher, setTestTabsByTeacher] = useState<Record<string, { newTests: boolean; proTests: boolean; scheduledTests: boolean; completedTests: boolean }>>({});
   const [reexamGrants, setReexamGrants] = useState<string[]>([]);
+  const [enrolledClassIds, setEnrolledClassIds] = useState<string[]>([]);
+  const [studentTiers, setStudentTiers] = useState<Record<string, 'free' | 'pro'>>({});
+  const [subscriptionExpiry, setSubscriptionExpiry] = useState<Record<string, Date | null>>({});
+  const [allStudentIds, setAllStudentIds] = useState<string[]>([]);
+  const [studentIdByClass, setStudentIdByClass] = useState<Record<string, string>>({});
+  const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [currentTest, setCurrentTest] = useState<Test | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<number[]>([]);
@@ -588,7 +594,7 @@ export const StudentDashboard = () => {
         setActiveAttemptId(null);
         currentAttemptIdRef.current = null;
         setCurrentTest(null);
-        try { localStorage.removeItem(RESUME_KEY(student.id, currentTestRef.current?.id || '')); } catch { /* ignore */ }
+        try { if (studentRef.current) localStorage.removeItem(RESUME_KEY(studentRef.current.id, currentTestRef.current?.id || '')); } catch { /* ignore */ }
         if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
         toast.error('This exam was opened in another tab or device. This session has been closed.');
         return;
@@ -622,7 +628,7 @@ export const StudentDashboard = () => {
       currentAttemptIdRef.current = null;
       setShowResults(true);
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-      try { localStorage.removeItem(RESUME_KEY(student.id, activeTest.id)); } catch { /* ignore */ }
+      try { if (studentRef.current) localStorage.removeItem(RESUME_KEY(studentRef.current.id, activeTest.id)); } catch { /* ignore */ }
       toast.info('Your teacher submitted the exam. Your result is ready.');
     };
     const channel = supabase.channel(examAttemptChannelName(activeAttemptId))
@@ -649,12 +655,15 @@ export const StudentDashboard = () => {
 
   useEffect(() => {
     if (!isTestActive || !currentTest || !student || typeof BroadcastChannel === 'undefined') return;
-    const channel = new BroadcastChannel(examPresenceChannelName(student.id, currentTest.id));
+    const chapter = chapters.find((item) => item.id === currentTest.chapterId);
+    const classId = chapter ? courses.find((item) => item.id === chapter.courseId)?.classId : undefined;
+    const activeStudentId = (classId && studentIdByClass[classId]) || student.id;
+    const channel = new BroadcastChannel(examPresenceChannelName(activeStudentId, currentTest.id));
     channel.onmessage = ({ data }) => {
       if (data?.type === 'probe' && data?.requestId) channel.postMessage({ type: 'active', requestId: data.requestId });
     };
     return () => channel.close();
-  }, [isTestActive, currentTest, student]);
+  }, [isTestActive, currentTest, student, chapters, courses, studentIdByClass]);
 
   // Track time spent per question while the test is active.
   useEffect(() => {
@@ -735,6 +744,14 @@ export const StudentDashboard = () => {
 
   const handleStartTest = async (test: Test) => {
     console.log('Starting test:', test);
+    const testChapter = chapters.find((chapter) => chapter.id === test.chapterId);
+    const testClassId = testChapter
+      ? courses.find((course) => course.id === testChapter.courseId)?.classId
+      : undefined;
+    const attemptStudentId = (testClassId && studentIdByClass[testClassId]) || student?.id;
+    const examStudent = student && attemptStudentId
+      ? { ...student, id: attemptStudentId, classId: testClassId || student.classId }
+      : student;
     lastTeacherWarningAtRef.current = null;
     setTeacherWarningMessage(null);
 
@@ -781,10 +798,10 @@ export const StudentDashboard = () => {
       }
     }
 
-    if (restriction && reexamGrants.includes(test.id) && student) {
+    if (restriction && reexamGrants.includes(test.id) && examStudent) {
       const { data: consumed, error: consumeError } = await supabase.rpc('consume_reexam_grant', {
         _test_id: test.id,
-        _student_id: student.id,
+        _student_id: examStudent.id,
       });
       if (consumeError || !consumed) {
         leaveExamFullscreen();
@@ -804,9 +821,9 @@ export const StudentDashboard = () => {
     let savedQuestionOrder: number[] | null = null;
     let savedOptionOrder: number[][] | null = null;
     let savedProgress: any = null;
-    if (student) {
+    if (examStudent) {
       try {
-        const raw = localStorage.getItem(RESUME_KEY(student.id, test.id));
+        const raw = localStorage.getItem(RESUME_KEY(examStudent.id, test.id));
         if (raw) {
           const saved = JSON.parse(raw);
           savedProgress = saved;
@@ -832,7 +849,7 @@ export const StudentDashboard = () => {
               savedOptionOrder = Array.isArray(saved.optionOrder) ? saved.optionOrder : null;
               toast.success('Resumed your previous attempt');
             } else {
-              localStorage.removeItem(RESUME_KEY(student.id, test.id));
+              localStorage.removeItem(RESUME_KEY(examStudent.id, test.id));
             }
           }
         }
@@ -843,9 +860,9 @@ export const StudentDashboard = () => {
 
     let examSessionId: string | null = null;
     let serverAttempt: any = null;
-    if (student) {
+    if (examStudent) {
       try {
-        const sessionKey = EXAM_SESSION_KEY(student.id, test.id);
+        const sessionKey = EXAM_SESSION_KEY(examStudent.id, test.id);
         examSessionId = sessionStorage.getItem(sessionKey);
         if (!examSessionId) {
           examSessionId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -855,7 +872,7 @@ export const StudentDashboard = () => {
         }
         const { data, error } = await supabase.from('test_attempts')
           .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,exam_session_id,teacher_warning,updated_at,session_conflict_count,session_conflict_events')
-          .eq('student_id', student.id).eq('status', 'in_progress').maybeSingle();
+          .eq('student_id', examStudent.id).eq('status', 'in_progress').maybeSingle();
         if (error) throw error;
         serverAttempt = data;
         if (serverAttempt) {
@@ -887,7 +904,7 @@ export const StudentDashboard = () => {
             toast.error('Another test is still active on this student ID. Finish it or ask the teacher to close that session.');
             return;
           }
-          if (await checkForOtherExamTab(student.id, test.id)) {
+          if (await checkForOtherExamTab(examStudent.id, test.id)) {
             await noteSessionConflict('another browser tab attempted to open this exam');
             leaveExamFullscreen();
             toast.error('This exam is already open in another tab. Continue in the existing exam tab.');
@@ -930,22 +947,22 @@ export const StudentDashboard = () => {
       : new Array(test.questions.length).fill(0);
     const qOrder = savedQuestionOrder?.length === test.questions.length
       ? savedQuestionOrder
-      : deterministicOrder(test.questions.length, `${student?.id || user?.id}:${test.id}:questions`, !!test.shuffleQuestions);
+      : deterministicOrder(test.questions.length, `${examStudent?.id || user?.id}:${test.id}:questions`, !!test.shuffleQuestions);
     const oOrder = savedOptionOrder?.length === test.questions.length
       ? savedOptionOrder
       : qOrder.map((originalIndex, displayIndex) => deterministicOrder(
           test.questions[originalIndex]?.options?.length || 0,
-          `${student?.id || user?.id}:${test.id}:options:${displayIndex}`,
+          `${examStudent?.id || user?.id}:${test.id}:options:${displayIndex}`,
           !!test.shuffleOptions,
         ));
     const initialAnswers = savedAnswers || new Array(test.questions.length).fill(-1);
     const existingProctoring = savedAnswers ? savedProgress?.proctoring : null;
     const counts = { tab: Number(existingProctoring?.tab_switches) || 0, fullscreen: Number(existingProctoring?.fullscreen_exits) || 0 };
     let attemptId: string | null = serverAttempt?.id || (savedAnswers ? savedProgress?.attemptId || null : null);
-    if (!attemptId && student) {
+    if (!attemptId && examStudent) {
       const { data, error } = await supabase.from('test_attempts').insert({
         test_id: test.id,
-        student_id: student.id,
+        student_id: examStudent.id,
         answers: mapDisplayedAnswersToOriginal(initialAnswers, qOrder, oOrder),
         score: 0,
         time_spent: 0,
@@ -988,7 +1005,7 @@ export const StudentDashboard = () => {
     abandonSavedRef.current = false;
     isTestActiveRef.current = true;
     currentTestRef.current = test;
-    studentRef.current = student;
+    studentRef.current = examStudent;
     selectedAnswersRef.current = initialAnswers;
     timeLeftRef.current = savedTimeLeft;
     setCurrentTest(test);
@@ -999,11 +1016,11 @@ export const StudentDashboard = () => {
     setTimeLeft(savedTimeLeft);
     setIsTestActive(true);
     setShowResults(false);
-    if (student && attemptId) {
+    if (examStudent && attemptId) {
       try {
-        const raw = localStorage.getItem(RESUME_KEY(student.id, test.id));
+        const raw = localStorage.getItem(RESUME_KEY(examStudent.id, test.id));
         const progress = raw ? JSON.parse(raw) : {};
-        localStorage.setItem(RESUME_KEY(student.id, test.id), JSON.stringify({ ...progress, answers: initialAnswers, attemptId }));
+        localStorage.setItem(RESUME_KEY(examStudent.id, test.id), JSON.stringify({ ...progress, answers: initialAnswers, attemptId }));
       } catch { /* local recovery remains best effort */ }
     }
 
@@ -1035,7 +1052,8 @@ export const StudentDashboard = () => {
   };
 
   const handleSubmitTest = async () => {
-    if (!currentTest || !student || submittingRef.current) return;
+    const activeStudent = studentRef.current;
+    if (!currentTest || !activeStudent || submittingRef.current) return;
 
     // Lock synchronously: React state alone cannot prevent two rapid clicks
     // before the button has re-rendered as disabled.
@@ -1080,7 +1098,7 @@ export const StudentDashboard = () => {
       if (!currentAttemptIdRef.current) {
         const { data: startedAttempt, error: startError } = await supabase.from('test_attempts').insert({
           test_id: currentTest.id,
-          student_id: student.id,
+          student_id: activeStudent.id,
           answers: canonicalAnswers,
           score: 0,
           time_spent: 0,
@@ -1103,7 +1121,7 @@ export const StudentDashboard = () => {
 
       // Clear saved progress on successful submission
       try {
-        localStorage.removeItem(RESUME_KEY(student.id, currentTest.id));
+        localStorage.removeItem(RESUME_KEY(activeStudent.id, currentTest.id));
       } catch { /* ignore */ }
 
       const attempt: TestAttempt = {
@@ -1220,13 +1238,6 @@ export const StudentDashboard = () => {
 
 
   // Filter tests based on student enrollments (multi-class support)
-  const [enrolledClassIds, setEnrolledClassIds] = useState<string[]>([]);
-  const [studentTiers, setStudentTiers] = useState<Record<string, 'free' | 'pro'>>({});
-  const [subscriptionExpiry, setSubscriptionExpiry] = useState<Record<string, Date | null>>({});
-  const [allStudentIds, setAllStudentIds] = useState<string[]>([]);
-  const [studentIdByClass, setStudentIdByClass] = useState<Record<string, string>>({});
-  const [selectedClassId, setSelectedClassId] = useState<string>('all');
-
   useEffect(() => {
     const loadEnrollments = async () => {
       if (!user?.email) return;
