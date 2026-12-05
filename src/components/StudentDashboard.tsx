@@ -48,6 +48,7 @@ import { deterministicOrder, mapDisplayedAnswersToOriginal, mapDisplayedValuesTo
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const RESUME_KEY = (studentId: string, testId: string) => `test_progress_${studentId}_${testId}`;
+const EXAM_SESSION_KEY = (studentId: string, testId: string) => `exam_session_${studentId}_${testId}`;
 
 const CollapseToggle = ({ className }: { className?: string }) => {
   const { state, toggleSidebar, isMobile, openMobile } = useSidebar();
@@ -104,6 +105,7 @@ export const StudentDashboard = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
   const currentQuestionIndexRef = useRef(0);
+  const activeSessionIdRef = useRef<string | null>(null);
   const [currentAttempt, setCurrentAttempt] = useState<TestAttempt | null>(null);
   const [viewingAnswerSheet, setViewingAnswerSheet] = useState<{ attempt: TestAttempt; test: Test } | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -520,7 +522,8 @@ export const StudentDashboard = () => {
         tab_switch_count: proctorCountsRef.current.tab,
         fullscreen_exit_count: proctorCountsRef.current.fullscreen,
         proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
-      } as any).eq('id', activeAttemptId).eq('status', 'in_progress');
+        exam_session_id: activeSessionIdRef.current,
+      } as any).eq('id', activeAttemptId).eq('status', 'in_progress').eq('exam_session_id', activeSessionIdRef.current);
       if (error && error.code !== 'PGRST116') console.warn('Progress sync failed; local recovery is available.', error);
     };
     const id = window.setInterval(() => { void sync(); }, 10_000);
@@ -565,45 +568,62 @@ export const StudentDashboard = () => {
 
   useEffect(() => {
     if (!isTestActive || !activeAttemptId || !student) return;
-    const channel = supabase.channel(`student-attempt-${activeAttemptId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'test_attempts', filter: `id=eq.${activeAttemptId}` }, ({ new: updated }: any) => {
-        if (updated.status !== 'completed' || submittedRef.current || !currentTestRef.current) return;
-        const activeTest = currentTestRef.current;
-        const canonicalAnswers = Array.isArray(updated.answers) ? updated.answers as number[] : [];
-        const displayedAnswers = mapOriginalAnswersToDisplayed(canonicalAnswers, questionOrderRef.current, optionOrderRef.current);
-        selectedAnswersRef.current = displayedAnswers;
-        setSelectedAnswers(displayedAnswers);
+    const handleAttemptUpdate = (updated: any) => {
+      if (updated.exam_session_id && activeSessionIdRef.current && updated.exam_session_id !== activeSessionIdRef.current && updated.status === 'in_progress') {
         submittedRef.current = true;
         isTestActiveRef.current = false;
-        const attempt: TestAttempt = {
-          id: updated.id,
-          testId: updated.test_id,
-          studentId: updated.student_id,
-          answers: canonicalAnswers,
-          score: Number(updated.score) || 0,
-          completedAt: new Date(updated.completed_at || Date.now()),
-          timeSpent: Number(updated.time_spent) || 0,
-          questionTimes: updated.question_times || [],
-          status: 'completed',
-          questionOrder: questionOrderRef.current,
-          optionOrder: optionOrderRef.current,
-        };
-        setCurrentAttempt(attempt);
-        setAttempts((previous) => [...previous.filter((item) => item.id !== attempt.id), attempt]);
-        setTimeLeft(0);
         setIsTestActive(false);
         setActiveAttemptId(null);
         currentAttemptIdRef.current = null;
-        setShowResults(true);
+        setCurrentTest(null);
+        try { localStorage.removeItem(RESUME_KEY(student.id, currentTestRef.current?.id || '')); } catch { /* ignore */ }
         if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-        try { localStorage.removeItem(RESUME_KEY(student.id, activeTest.id)); } catch { /* ignore */ }
-        toast.info('Your teacher submitted the exam. Your result is ready.');
-      })
+        toast.error('This exam was opened in another tab or device. This session has been closed.');
+        return;
+      }
+      if (updated.status !== 'completed' || submittedRef.current || !currentTestRef.current) return;
+      const activeTest = currentTestRef.current;
+      const canonicalAnswers = Array.isArray(updated.answers) ? updated.answers as number[] : [];
+      const displayedAnswers = mapOriginalAnswersToDisplayed(canonicalAnswers, questionOrderRef.current, optionOrderRef.current);
+      selectedAnswersRef.current = displayedAnswers;
+      setSelectedAnswers(displayedAnswers);
+      submittedRef.current = true;
+      isTestActiveRef.current = false;
+      const attempt: TestAttempt = {
+        id: updated.id,
+        testId: updated.test_id,
+        studentId: updated.student_id,
+        answers: canonicalAnswers,
+        score: Number(updated.score) || 0,
+        completedAt: new Date(updated.completed_at || Date.now()),
+        timeSpent: Number(updated.time_spent) || 0,
+        questionTimes: updated.question_times || [],
+        status: 'completed',
+        questionOrder: questionOrderRef.current,
+        optionOrder: optionOrderRef.current,
+      };
+      setCurrentAttempt(attempt);
+      setAttempts((previous) => [...previous.filter((item) => item.id !== attempt.id), attempt]);
+      setTimeLeft(0);
+      setIsTestActive(false);
+      setActiveAttemptId(null);
+      currentAttemptIdRef.current = null;
+      setShowResults(true);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      try { localStorage.removeItem(RESUME_KEY(student.id, activeTest.id)); } catch { /* ignore */ }
+      toast.info('Your teacher submitted the exam. Your result is ready.');
+    };
+    const channel = supabase.channel(`student-attempt-${activeAttemptId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'test_attempts', filter: `id=eq.${activeAttemptId}` }, ({ new: updated }: any) => handleAttemptUpdate(updated))
       .on('broadcast', { event: 'teacher_warning' }, ({ payload }: any) => {
         toast.warning(payload?.message || 'Your teacher sent you a warning.', { duration: 12_000 });
       })
       .subscribe();
-    return () => { void supabase.removeChannel(channel); };
+    const poll = window.setInterval(async () => {
+      const { data } = await supabase.from('test_attempts').select('id,test_id,student_id,status,answers,score,completed_at,time_spent,question_times,exam_session_id').eq('id', activeAttemptId).maybeSingle();
+      if (data) handleAttemptUpdate(data);
+    }, 4_000);
+    return () => { window.clearInterval(poll); void supabase.removeChannel(channel); };
   }, [isTestActive, activeAttemptId, student]);
 
   // Track time spent per question while the test is active.
@@ -657,7 +677,8 @@ export const StudentDashboard = () => {
         tab_switch_count: proctorCountsRef.current.tab,
         fullscreen_exit_count: proctorCountsRef.current.fullscreen,
         proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
-      } as any).eq('id', currentAttemptIdRef.current).eq('status', 'in_progress');
+        exam_session_id: activeSessionIdRef.current,
+      } as any).eq('id', currentAttemptIdRef.current).eq('status', 'in_progress').eq('exam_session_id', activeSessionIdRef.current);
     }
   };
 
@@ -729,15 +750,6 @@ export const StudentDashboard = () => {
       }
     }
 
-    if (test.enableProctoring || test.isScheduled) {
-      try {
-        if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-      } catch {
-        toast.error('Fullscreen is required for this proctored test. Allow fullscreen and try again.');
-        return;
-      }
-    }
-
     // Check for saved progress
     let savedAnswers: number[] | null = null;
     let savedIndex = 0;
@@ -784,6 +796,74 @@ export const StudentDashboard = () => {
       }
     }
 
+    let examSessionId: string | null = null;
+    let serverAttempt: any = null;
+    if (student) {
+      try {
+        const sessionKey = EXAM_SESSION_KEY(student.id, test.id);
+        examSessionId = sessionStorage.getItem(sessionKey);
+        if (!examSessionId) {
+          examSessionId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          sessionStorage.setItem(sessionKey, examSessionId);
+        }
+        const { data, error } = await supabase.from('test_attempts')
+          .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,exam_session_id,updated_at')
+          .eq('student_id', student.id).eq('status', 'in_progress').maybeSingle();
+        if (error) throw error;
+        serverAttempt = data;
+        if (serverAttempt) {
+          const sameLocalAttempt = savedProgress?.attemptId === serverAttempt.id;
+          const freshOtherSession = serverAttempt.exam_session_id && serverAttempt.exam_session_id !== examSessionId
+            && Date.now() - new Date(serverAttempt.updated_at).getTime() < 30_000;
+          if (freshOtherSession) {
+            toast.error('This student ID already has an active exam in another tab or device. Continue there, or ask the teacher to submit it.');
+            return;
+          }
+          if (serverAttempt.test_id !== test.id) {
+            toast.error('Another test is still active on this student ID. Finish it or ask the teacher to close that session.');
+            return;
+          }
+          if (!savedAnswers || !sameLocalAttempt) {
+            savedQuestionOrder = Array.isArray(serverAttempt.question_order) ? serverAttempt.question_order as number[] : null;
+            savedOptionOrder = Array.isArray(serverAttempt.option_order) ? serverAttempt.option_order as number[][] : null;
+            const recoveredOrder = savedQuestionOrder || test.questions.map((_, index) => index);
+            const recoveredOptions = savedOptionOrder || recoveredOrder.map((originalIndex) => test.questions[originalIndex]?.options.map((_, index) => index) || []);
+            savedAnswers = mapOriginalAnswersToDisplayed(serverAttempt.answers || [], recoveredOrder, recoveredOptions);
+            savedIndex = Math.max(0, Math.min(serverAttempt.current_question_index || 0, test.questions.length - 1));
+            savedTimeLeft = Math.max(1, serverAttempt.remaining_seconds ?? (test.duration * 60 - (serverAttempt.time_spent || 0)));
+            const canonicalTimes = serverAttempt.question_times || [];
+            savedQuestionTimes = recoveredOrder.map((index) => canonicalTimes[index] || 0);
+            savedProgress = { attemptId: serverAttempt.id, proctoring: serverAttempt.proctoring };
+            toast.success('Recovered your saved exam from the server.');
+          }
+          const { data: claimed, error: claimError } = await supabase.from('test_attempts')
+            .update({ exam_session_id: examSessionId } as any)
+            .eq('id', serverAttempt.id).eq('status', 'in_progress').select('id').maybeSingle();
+          if (claimError || !claimed) {
+            toast.error('This exam session changed on another device. Reload the test list before trying again.');
+            return;
+          }
+        } else if (savedAnswers && savedProgress?.attemptId) {
+          savedProgress = { ...savedProgress, attemptId: null };
+        }
+      } catch (error) {
+        console.error('Could not verify the active exam session:', error);
+        toast.error('Could not verify this student ID’s active exam. Check the Live Monitor migration and retry.');
+        return;
+      }
+    }
+
+    if (test.enableProctoring || test.isScheduled) {
+      try {
+        if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      } catch {
+        toast.error('Fullscreen is required for this proctored test. Allow fullscreen and try again.');
+        return;
+      }
+    }
+
     questionTimesRef.current = savedQuestionTimes.length
       ? savedQuestionTimes.slice(0, test.questions.length).concat(new Array(Math.max(0, test.questions.length - savedQuestionTimes.length)).fill(0))
       : new Array(test.questions.length).fill(0);
@@ -808,6 +888,7 @@ export const StudentDashboard = () => {
     proctorEventsRef.current = Array.isArray(existingProctoring?.events) ? existingProctoring.events : [];
     setProctorEvents(proctorEventsRef.current);
     currentAttemptIdRef.current = savedAnswers ? savedProgress?.attemptId || null : null;
+    activeSessionIdRef.current = examSessionId;
     setActiveAttemptId(currentAttemptIdRef.current);
     questionStartRef.current = Date.now();
     // Reset abandon-tracking for the new attempt
@@ -845,8 +926,17 @@ export const StudentDashboard = () => {
         proctoring: { tab_switches: counts.tab, fullscreen_exits: counts.fullscreen, events: proctorEventsRef.current },
         tab_switch_count: counts.tab,
         fullscreen_exit_count: counts.fullscreen,
+        exam_session_id: examSessionId,
       } as any).select('id').single().then(({ data, error }) => {
-        if (error) return;
+        if (error) {
+          console.error('Could not create the live attempt:', error);
+          submittedRef.current = true;
+          isTestActiveRef.current = false;
+          setIsTestActive(false);
+          setCurrentTest(null);
+          toast.error('Another exam session is already active for this student ID, or the monitor migration is missing. Refresh the dashboard and try again.');
+          return;
+        }
         currentAttemptIdRef.current = data.id;
         setActiveAttemptId(data.id);
         try {
@@ -924,6 +1014,7 @@ export const StudentDashboard = () => {
           tab_switch_count: proctorCountsRef.current.tab,
           fullscreen_exit_count: proctorCountsRef.current.fullscreen,
           proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
+          exam_session_id: activeSessionIdRef.current,
         } as any;
       if (!currentAttemptIdRef.current) {
         const { data: startedAttempt, error: startError } = await supabase.from('test_attempts').insert({
@@ -942,7 +1033,7 @@ export const StudentDashboard = () => {
         currentAttemptIdRef.current = startedAttempt.id;
       }
       const response = await supabase.from('test_attempts').update(completionPayload)
-        .eq('id', currentAttemptIdRef.current).eq('status', 'in_progress').select().single();
+        .eq('id', currentAttemptIdRef.current).eq('status', 'in_progress').eq('exam_session_id', activeSessionIdRef.current).select().single();
       const { data, error } = response;
 
       if (error) throw error;

@@ -19,6 +19,7 @@ type AttemptRow = {
   time_spent: number;
   remaining_seconds: number | null;
   current_question_index: number;
+  exam_session_id: string | null;
   question_times: number[];
   tab_switch_count: number;
   fullscreen_exit_count: number;
@@ -44,6 +45,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
   const [loading, setLoading] = useState(false);
   const [confirmAttempt, setConfirmAttempt] = useState<AttemptRow | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [activeSessionCounts, setActiveSessionCounts] = useState<Record<string, number>>({});
   const [, setClock] = useState(0);
 
   const classIdForTest = useCallback((test: Test) => {
@@ -90,11 +92,31 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
   useEffect(() => { void loadAttempts(); }, [loadAttempts]);
 
   useEffect(() => {
+    const testIds = visibleTests.map((test) => test.id);
+    if (!testIds.length) { setActiveSessionCounts({}); return; }
+    let cancelled = false;
+    const loadSessionCounts = async () => {
+      const { data, error } = await supabase.from("test_attempts").select("student_id").in("test_id", testIds).eq("status", "in_progress");
+      if (error) { console.warn("Could not check duplicate active sessions:", error); return; }
+      const counts: Record<string, number> = {};
+      (data || []).forEach((row) => { counts[row.student_id] = (counts[row.student_id] || 0) + 1; });
+      if (!cancelled) setActiveSessionCounts(counts);
+    };
+    void loadSessionCounts();
+    const channel = supabase.channel("live-exam-session-counts")
+      .on("postgres_changes", { event: "*", schema: "public", table: "test_attempts" }, () => { void loadSessionCounts(); })
+      .subscribe();
+    const interval = window.setInterval(() => { void loadSessionCounts(); }, 12_000);
+    return () => { cancelled = true; window.clearInterval(interval); void supabase.removeChannel(channel); };
+  }, [visibleTests]);
+
+  useEffect(() => {
     if (!testId) return;
     const channel = supabase.channel("live-exam-monitor")
       .on("postgres_changes", { event: "*", schema: "public", table: "test_attempts", filter: `test_id=eq.${testId}` }, () => { void loadAttempts(); })
       .subscribe();
-    return () => { void supabase.removeChannel(channel); };
+    const interval = window.setInterval(() => { void loadAttempts(); }, 8_000);
+    return () => { window.clearInterval(interval); void supabase.removeChannel(channel); };
   }, [testId, loadAttempts]);
 
   useEffect(() => {
@@ -115,14 +137,15 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       return marks;
     }, 0);
     const score = Math.round(Math.max(0, rawMarks) / totalMarks * 100);
-    const { error } = await supabase.from("test_attempts").update({
+    const { data, error } = await supabase.from("test_attempts").update({
       status: "completed",
       score,
       completed_at: new Date().toISOString(),
       remaining_seconds: 0,
       time_spent: Math.max(0, selectedTest.duration * 60 - (row.remaining_seconds || 0)),
-    } as any).eq("id", row.id).eq("status", "in_progress");
+    } as any).eq("id", row.id).eq("status", "in_progress").select("id").maybeSingle();
     if (error) toast.error("Could not force-submit this attempt. Check the monitor migration and teacher permissions.");
+    else if (!data) toast.error("This attempt is no longer active. Refreshing the monitor.");
     else toast.success(`Submitted ${row.students?.name || "student"}'s exam.`);
     setProcessingId(null);
     setConfirmAttempt(null);
@@ -131,15 +154,27 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
 
   const sendWarning = async (row: AttemptRow) => {
     const channel = supabase.channel(`exam-warning-${row.id}`);
-    await channel.subscribe();
-    const result = await channel.send({
-      type: "broadcast",
-      event: "teacher_warning",
-      payload: { message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.", at: new Date().toISOString() },
-    });
-    await supabase.removeChannel(channel);
-    if (result !== "ok") toast.error("Warning could not be delivered to this student's exam.");
-    else toast.success(`Warning sent to ${row.students?.name || "student"}.`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => reject(new Error("Realtime channel timed out")), 8_000);
+        channel.subscribe((status) => {
+          if (status === "SUBSCRIBED") { window.clearTimeout(timeout); resolve(); }
+          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") { window.clearTimeout(timeout); reject(new Error(`Realtime channel ${status.toLowerCase()}`)); }
+        });
+      });
+      const result = await channel.send({
+        type: "broadcast",
+        event: "teacher_warning",
+        payload: { message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.", at: new Date().toISOString() },
+      });
+      if (result !== "ok") throw new Error("Warning broadcast was not acknowledged");
+      toast.success(`Warning sent to ${row.students?.name || "student"}.`);
+    } catch (error) {
+      console.error("Teacher warning broadcast failed:", error);
+      toast.error("Warning could not be delivered. The student's exam may be offline.");
+    } finally {
+      await supabase.removeChannel(channel);
+    }
   };
 
   return (
@@ -172,10 +207,13 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
             const staleSeconds = (Date.now() - new Date(row.updated_at || row.completed_at).getTime()) / 1000;
             const connection = row.status === "completed" ? "Submitted" : staleSeconds <= 25 ? "Active" : staleSeconds <= 60 ? "Idle / Offline" : "Offline";
             const violations = (row.tab_switch_count || 0) + (row.fullscreen_exit_count || 0);
+            const duplicateSessions = activeSessionCounts[row.student_id] || 0;
             const studentName = row.students?.name || row.students?.email || `Student ${row.student_id.slice(0, 8)}`;
             const events = Array.isArray(row.proctoring?.events) ? row.proctoring.events as { type: string; at: string }[] : [];
+            const tabSwitches = Math.max(row.tab_switch_count || 0, events.filter((event) => event.type === "tab_switch").length);
+            const fullscreenExits = Math.max(row.fullscreen_exit_count || 0, events.filter((event) => event.type === "fullscreen_exit").length);
             return (
-              <Card key={row.id} className={violations ? "border-amber-500/50 bg-amber-500/[0.035]" : ""}>
+              <Card key={row.id} className={duplicateSessions > 1 ? "border-destructive/60 bg-destructive/[0.035]" : violations ? "border-amber-500/50 bg-amber-500/[0.035]" : ""}>
                 <CardHeader className="space-y-3 pb-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-center gap-2"><UserRound className="h-4 w-4 text-muted-foreground" /><div><CardTitle className="text-base">{studentName}</CardTitle><CardDescription>{row.students?.email || `ID ${row.student_id.slice(0, 8)}`}</CardDescription></div></div>
@@ -185,7 +223,8 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
                   <div className="flex flex-wrap gap-2 text-sm text-muted-foreground"><span className="inline-flex items-center gap-1"><Clock3 className="h-4 w-4" />{row.status === "completed" ? "Submitted" : `${Math.floor((row.remaining_seconds || 0) / 60)}:${String((row.remaining_seconds || 0) % 60).padStart(2, "0")} left`}</span><span>Updated {Math.max(0, Math.floor(staleSeconds))}s ago</span></div>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  <div className="flex flex-wrap gap-2"><Badge variant={row.tab_switch_count ? "destructive" : "outline"} className="gap-1"><ShieldAlert className="h-3 w-3" />Tab Switches: {row.tab_switch_count || 0}</Badge><Badge variant={row.fullscreen_exit_count ? "destructive" : "outline"} className="gap-1"><AlertTriangle className="h-3 w-3" />Full-Screen Exits: {row.fullscreen_exit_count || 0}</Badge></div>
+                  <div className="flex flex-wrap gap-2"><Badge variant={tabSwitches ? "destructive" : "outline"} className="gap-1"><ShieldAlert className="h-3 w-3" />Tab Switches: {tabSwitches}</Badge><Badge variant={fullscreenExits ? "destructive" : "outline"} className="gap-1"><AlertTriangle className="h-3 w-3" />Full-Screen Exits: {fullscreenExits}</Badge></div>
+                  {duplicateSessions > 1 && <Badge variant="destructive">Multiple active sessions on this student ID ({duplicateSessions})</Badge>}
                   {events.length > 0 && <details className="rounded-md border px-3 py-2 text-sm"><summary className="cursor-pointer font-medium">Recent integrity events ({events.length})</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{events.slice(-12).reverse().map((event, index) => <li key={`${event.at}-${index}`}>{event.type.replace(/_/g, " ")} · {new Date(event.at).toLocaleString()}</li>)}</ul></details>}
                   {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)}>Send Warning</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}
                 </CardContent>
