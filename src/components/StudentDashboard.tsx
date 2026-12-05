@@ -871,7 +871,7 @@ export const StudentDashboard = () => {
           sessionStorage.setItem(sessionKey, examSessionId);
         }
         const { data, error } = await supabase.from('test_attempts')
-          .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,exam_session_id,teacher_warning,updated_at,session_conflict_count,session_conflict_events')
+          .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,exam_session_id,teacher_warning,updated_at,last_seen_at,session_conflict_count,session_conflict_events')
           .eq('student_id', examStudent.id).eq('status', 'in_progress').maybeSingle();
         if (error) throw error;
         serverAttempt = data;
@@ -891,13 +891,20 @@ export const StudentDashboard = () => {
             toast.error('This student ID already has a different active attempt. Contact your teacher before starting again.');
             return;
           }
-          const freshOtherSession = serverAttempt.exam_session_id && serverAttempt.exam_session_id !== examSessionId
-            && Date.now() - new Date(serverAttempt.updated_at).getTime() < 30_000;
-          if (freshOtherSession) {
-            await noteSessionConflict('another device or browser session attempted to open this exam');
-            leaveExamFullscreen();
-            toast.error('This student ID already has an active exam in another tab or device. Continue there, or ask the teacher to submit it.');
-            return;
+          if (serverAttempt.exam_session_id && serverAttempt.exam_session_id !== examSessionId) {
+            const lastSeenAt = serverAttempt.last_seen_at || serverAttempt.updated_at;
+            const recentlyActive = lastSeenAt && Date.now() - new Date(lastSeenAt).getTime() < 30_000;
+            if (recentlyActive) {
+              await noteSessionConflict('another device or browser session attempted to open this exam');
+              leaveExamFullscreen();
+              toast.error('This student ID already has an active exam in another tab or device. Continue there, or ask the teacher to submit it.');
+              return;
+            }
+
+            // Recover a stale attempt under its existing session ID. Avoid a
+            // needless UPDATE that can be rejected by RLS and strand the exam.
+            examSessionId = serverAttempt.exam_session_id;
+            sessionStorage.setItem(sessionKey, examSessionId);
           }
           if (serverAttempt.test_id !== test.id) {
             leaveExamFullscreen();
@@ -923,13 +930,15 @@ export const StudentDashboard = () => {
             savedProgress = { attemptId: serverAttempt.id, proctoring: serverAttempt.proctoring };
             toast.success('Recovered your saved exam from the server.');
           }
-          const { data: claimed, error: claimError } = await supabase.from('test_attempts')
-            .update({ exam_session_id: examSessionId } as any)
-            .eq('id', serverAttempt.id).eq('status', 'in_progress').select('id').maybeSingle();
-          if (claimError || !claimed) {
-            leaveExamFullscreen();
-            toast.error('This exam session changed on another device. Reload the test list before trying again.');
-            return;
+          if (!serverAttempt.exam_session_id) {
+            const { data: claimed, error: claimError } = await supabase.from('test_attempts')
+              .update({ exam_session_id: examSessionId } as any)
+              .eq('id', serverAttempt.id).eq('status', 'in_progress').is('exam_session_id', null).select('id').maybeSingle();
+            if (claimError || !claimed) {
+              leaveExamFullscreen();
+              toast.error('This exam session changed on another device. Reload the test list before trying again.');
+              return;
+            }
           }
         } else if (savedAnswers && savedProgress?.attemptId) {
           savedProgress = { ...savedProgress, attemptId: null };
