@@ -60,6 +60,9 @@ export interface Test {
   enableProctoring?: boolean;
   /** Students may retake this test in practice mode. */
   allowPractice?: boolean;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  proctoringWarningLimit?: number;
 }
 
 export interface StudentEnrollment {
@@ -88,6 +91,8 @@ export interface TestAttempt {
   timeSpent: number;
   questionTimes?: number[];
   status?: 'completed' | 'unfinished';
+  questionOrder?: number[];
+  optionOrder?: number[][];
 }
 
 export interface Teacher {
