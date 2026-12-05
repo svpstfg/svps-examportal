@@ -764,6 +764,8 @@ export type Database = {
           tab_switch_count: number
           test_id: string
           time_spent: number
+          updated_at: string
+          current_question_index: number
         }
         Insert: {
           answers: number[]
@@ -782,6 +784,8 @@ export type Database = {
           tab_switch_count?: number
           test_id: string
           time_spent: number
+          updated_at?: string
+          current_question_index?: number
         }
         Update: {
           answers?: number[]
@@ -800,6 +804,8 @@ export type Database = {
           tab_switch_count?: number
           test_id?: string
           time_spent?: number
+          updated_at?: string
+          current_question_index?: number
         }
         Relationships: [
           {
