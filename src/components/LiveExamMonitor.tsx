@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { examAttemptChannelName } from "@/lib/examRealtime";
 
 type AttemptRow = {
   id: string;
@@ -28,6 +29,9 @@ type AttemptRow = {
   created_at: string;
   completed_at: string;
   updated_at: string;
+  last_seen_at: string;
+  session_conflict_count: number;
+  session_conflict_events: any;
   students: { name: string; email: string } | null;
 };
 
@@ -85,7 +89,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       return;
     }
     const merged = [...(activeResult.data || []), ...(recentResult.data || [])] as unknown as AttemptRow[];
-    setAttempts(merged.sort((a, b) => new Date(b.updated_at || b.completed_at).getTime() - new Date(a.updated_at || a.completed_at).getTime()));
+    setAttempts(merged.sort((a, b) => new Date(b.last_seen_at || b.updated_at || b.completed_at).getTime() - new Date(a.last_seen_at || a.updated_at || a.completed_at).getTime()));
     setLoading(false);
   }, [testId]);
 
@@ -148,12 +152,25 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
     else if (!data) toast.error("This attempt is no longer active. Refreshing the monitor.");
     else toast.success(`Submitted ${row.students?.name || "student"}'s exam.`);
     setProcessingId(null);
-    setConfirmAttempt(null);
+    if (!error && data) setConfirmAttempt(null);
     void loadAttempts();
   };
 
   const sendWarning = async (row: AttemptRow) => {
-    const channel = supabase.channel(`exam-warning-${row.id}`);
+    const warning = {
+      message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.",
+      at: new Date().toISOString(),
+    };
+    const { data, error } = await supabase.from("test_attempts").update({ teacher_warning: warning } as any)
+      .eq("id", row.id).eq("status", "in_progress").select("id").maybeSingle();
+    if (error || !data) {
+      console.error("Could not save teacher warning:", error);
+      toast.error("Warning could not be saved. Check that the latest Live Monitor migration is applied.");
+      return;
+    }
+
+    const channel = supabase.channel(examAttemptChannelName(row.id));
+    let deliveredLive = false;
     try {
       await new Promise<void>((resolve, reject) => {
         const timeout = window.setTimeout(() => reject(new Error("Realtime channel timed out")), 8_000);
@@ -165,16 +182,17 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       const result = await channel.send({
         type: "broadcast",
         event: "teacher_warning",
-        payload: { message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.", at: new Date().toISOString() },
+        payload: warning,
       });
-      if (result !== "ok") throw new Error("Warning broadcast was not acknowledged");
-      toast.success(`Warning sent to ${row.students?.name || "student"}.`);
+      if (result !== "ok") throw new Error("The live push failed; the saved warning will appear on the student's next sync.");
+      deliveredLive = true;
     } catch (error) {
       console.error("Teacher warning broadcast failed:", error);
-      toast.error("Warning could not be delivered. The student's exam may be offline.");
+      toast.info("Warning saved. It will appear when the student's exam reconnects.");
     } finally {
       await supabase.removeChannel(channel);
     }
+    if (deliveredLive) toast.success(`Warning shown to ${row.students?.name || "student"}.`);
   };
 
   return (
@@ -204,7 +222,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
             const questionTotal = selectedTest?.questions.length || 0;
             const answered = (row.answers || []).filter((answer) => answer >= 0).length;
             const progress = questionTotal ? Math.round(answered / questionTotal * 100) : 0;
-            const staleSeconds = (Date.now() - new Date(row.updated_at || row.completed_at).getTime()) / 1000;
+            const staleSeconds = (Date.now() - new Date(row.last_seen_at || row.updated_at || row.completed_at).getTime()) / 1000;
             const connection = row.status === "completed" ? "Submitted" : staleSeconds <= 25 ? "Active" : staleSeconds <= 60 ? "Idle / Offline" : "Offline";
             const violations = (row.tab_switch_count || 0) + (row.fullscreen_exit_count || 0);
             const duplicateSessions = activeSessionCounts[row.student_id] || 0;
@@ -225,6 +243,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
                 <CardContent className="space-y-3">
                   <div className="flex flex-wrap gap-2"><Badge variant={tabSwitches ? "destructive" : "outline"} className="gap-1"><ShieldAlert className="h-3 w-3" />Tab Switches: {tabSwitches}</Badge><Badge variant={fullscreenExits ? "destructive" : "outline"} className="gap-1"><AlertTriangle className="h-3 w-3" />Full-Screen Exits: {fullscreenExits}</Badge></div>
                   {duplicateSessions > 1 && <Badge variant="destructive">Multiple active sessions on this student ID ({duplicateSessions})</Badge>}
+                  {(row.session_conflict_count || 0) > 0 && <Badge variant="destructive">Blocked additional logins: {row.session_conflict_count}</Badge>}
                   {events.length > 0 && <details className="rounded-md border px-3 py-2 text-sm"><summary className="cursor-pointer font-medium">Recent integrity events ({events.length})</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{events.slice(-12).reverse().map((event, index) => <li key={`${event.at}-${index}`}>{event.type.replace(/_/g, " ")} · {new Date(event.at).toLocaleString()}</li>)}</ul></details>}
                   {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)}>Send Warning</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}
                 </CardContent>
