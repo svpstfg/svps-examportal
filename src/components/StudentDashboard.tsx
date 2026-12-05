@@ -44,6 +44,8 @@ import { UpgradeBanner } from "./UpgradeBanner";
 import { ReexamRequestButton } from "./ReexamRequestButton";
 import { LearningPlan } from "./LearningPlan";
 import { formatDateOnly, parseDateOnly } from "@/lib/scheduledDate";
+import { deterministicOrder, mapDisplayedAnswersToOriginal, mapDisplayedValuesToOriginal } from "@/lib/examShuffle";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const RESUME_KEY = (studentId: string, testId: string) => `test_progress_${studentId}_${testId}`;
 
@@ -84,10 +86,23 @@ export const StudentDashboard = () => {
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<number[]>([]);
   const [markedQuestions, setMarkedQuestions] = useState<number[]>([]);
+  const [questionOrder, setQuestionOrder] = useState<number[]>([]);
+  const [optionOrder, setOptionOrder] = useState<number[][]>([]);
+  const [omrMode, setOmrMode] = useState(false);
+  const [proctorWarning, setProctorWarning] = useState<{ type: string; count: number } | null>(null);
+  const [proctorCounts, setProctorCounts] = useState({ tab: 0, fullscreen: 0 });
+  const [proctorEvents, setProctorEvents] = useState<{ type: string; at: string }[]>([]);
+  const proctorCountsRef = useRef({ tab: 0, fullscreen: 0 });
+  const proctorEventsRef = useRef<{ type: string; at: string }[]>([]);
+  const questionOrderRef = useRef<number[]>([]);
+  const optionOrderRef = useRef<number[][]>([]);
+  const currentAttemptIdRef = useRef<string | null>(null);
+  const lastFocusViolationRef = useRef(0);
   const [timeLeft, setTimeLeft] = useState(0);
   const [isTestActive, setIsTestActive] = useState(false);
   const [showResults, setShowResults] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
   const [currentAttempt, setCurrentAttempt] = useState<TestAttempt | null>(null);
   const [viewingAnswerSheet, setViewingAnswerSheet] = useState<{ attempt: TestAttempt; test: Test } | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -247,7 +262,11 @@ export const StudentDashboard = () => {
             isVisible: (t as any).is_visible ?? true,
             closeAfterSchedule: (t as any).close_after_schedule || false,
             singleAttempt: (t as any).single_attempt || false,
-            negativeMarking: Number((t as any).negative_marking) || 0
+            negativeMarking: Number((t as any).negative_marking) || 0,
+            shuffleQuestions: Boolean((t as any).shuffle_questions),
+            shuffleOptions: Boolean((t as any).shuffle_options),
+            enableProctoring: Boolean((t as any).enable_proctoring),
+            proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
           })) || [];
 
           setClasses(transformedClasses);
@@ -275,7 +294,7 @@ export const StudentDashboard = () => {
           supabase.from('classes').select('id, name, description, teacher_id, created_at, student_count, invite_code').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
           supabase.from('courses').select('id, name, description, class_id, chapter_count, created_at').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
           supabase.from('chapters').select('id, name, description, course_id, test_count').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
-          supabase.from('tests').select('id, title, duration, chapter_id, questions, created_at, scheduled_date, scheduled_time, is_scheduled, is_pro, is_visible, close_after_schedule, single_attempt, negative_marking').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
+          supabase.from('tests').select('id, title, duration, chapter_id, questions, created_at, scheduled_date, scheduled_time, is_scheduled, is_pro, is_visible, close_after_schedule, single_attempt, negative_marking, shuffle_questions, shuffle_options, enable_proctoring, proctoring_warning_limit').order('created_at', { ascending: false }).then((result) => { completeLoadStep(); return result; }),
         ]);
         const attemptsPromise = supabase
           .from('test_attempts')
@@ -343,7 +362,11 @@ export const StudentDashboard = () => {
           isVisible: (t as any).is_visible ?? true,
           closeAfterSchedule: (t as any).close_after_schedule || false,
           singleAttempt: (t as any).single_attempt || false,
-          negativeMarking: Number((t as any).negative_marking) || 0
+          negativeMarking: Number((t as any).negative_marking) || 0,
+          shuffleQuestions: Boolean((t as any).shuffle_questions),
+          shuffleOptions: Boolean((t as any).shuffle_options),
+          enableProctoring: Boolean((t as any).enable_proctoring),
+          proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3
         })) || [];
 
         const transformedAttempts: TestAttempt[] = attemptsRes.data?.map(a => ({
@@ -461,6 +484,10 @@ export const StudentDashboard = () => {
             timeLeft,
             questionTimes: questionTimesRef.current.slice(0, currentTest.questions.length),
             markedQuestions,
+            questionOrder: questionOrderRef.current,
+            optionOrder: optionOrderRef.current,
+            attemptId: currentAttemptIdRef.current,
+            proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
             savedAt: Date.now(),
           })
         );
@@ -472,6 +499,67 @@ export const StudentDashboard = () => {
     const id = setInterval(save, 10_000);
     return () => clearInterval(id);
   }, [isTestActive, currentTest, student, selectedAnswers, markedQuestions, currentQuestionIndex, timeLeft]);
+
+  // Keep the durable attempt in sync alongside the local recovery snapshot.
+  useEffect(() => {
+    if (!isTestActive || !currentTest || !student || !activeAttemptId) return;
+    const sync = async () => {
+      const activeTest = currentTestRef.current;
+      const activeStudent = studentRef.current;
+      if (!activeTest || !activeStudent) return;
+      const originalAnswers = mapDisplayedAnswersToOriginal(selectedAnswersRef.current, questionOrderRef.current, optionOrderRef.current);
+      const { error } = await supabase.from('test_attempts').update({
+        answers: originalAnswers,
+        remaining_seconds: timeLeftRef.current,
+        time_spent: Math.max(0, activeTest.duration * 60 - timeLeftRef.current),
+        question_times: mapDisplayedValuesToOriginal(questionTimesRef.current.slice(0, activeTest.questions.length).map(normalizeQuestionTime), questionOrderRef.current),
+        question_order: questionOrderRef.current,
+        option_order: optionOrderRef.current,
+        tab_switch_count: proctorCountsRef.current.tab,
+        fullscreen_exit_count: proctorCountsRef.current.fullscreen,
+        proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
+      } as any).eq('id', activeAttemptId).eq('status', 'in_progress');
+      if (error && error.code !== 'PGRST116') console.warn('Progress sync failed; local recovery is available.', error);
+    };
+    const id = window.setInterval(() => { void sync(); }, 10_000);
+    return () => window.clearInterval(id);
+  }, [isTestActive, currentTest, student, selectedAnswers, timeLeft, activeAttemptId]);
+
+  useEffect(() => {
+    if (!isTestActive || (!currentTest?.enableProctoring && !currentTest?.isScheduled)) return;
+    const recordViolation = (type: 'tab_switch' | 'fullscreen_exit') => {
+      if (submittedRef.current) return;
+      const now = Date.now();
+      if (type === 'tab_switch' && now - lastFocusViolationRef.current < 1200) return;
+      if (type === 'tab_switch') lastFocusViolationRef.current = now;
+      const counts = { ...proctorCountsRef.current };
+      if (type === 'tab_switch') counts.tab += 1;
+      else counts.fullscreen += 1;
+      proctorCountsRef.current = counts;
+      setProctorCounts(counts);
+      const events = [...proctorEventsRef.current, { type, at: new Date().toISOString() }];
+      proctorEventsRef.current = events;
+      setProctorEvents(events);
+      const total = counts.tab + counts.fullscreen;
+      setProctorWarning({ type, count: total });
+      if (total >= (currentTest.proctoringWarningLimit || 3)) {
+        setProctorWarning(null);
+        toast.error('Warning limit exceeded. Your test is being submitted.');
+        void handleSubmitTest();
+      }
+    };
+    const onVisibility = () => { if (document.hidden) recordViolation('tab_switch'); };
+    const onBlur = () => recordViolation('tab_switch');
+    const onFullscreen = () => { if (!document.fullscreenElement) recordViolation('fullscreen_exit'); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+    };
+  }, [isTestActive, currentTest]);
 
   // Track time spent per question while the test is active.
   useEffect(() => {
@@ -505,31 +593,25 @@ export const StudentDashboard = () => {
     const answers = (selectedAnswersRef.current && selectedAnswersRef.current.length)
       ? selectedAnswersRef.current
       : new Array(t.questions.length).fill(-1);
-    const penalty = (t as any).negativeMarking || 0;
-    const score = Math.max(0, answers.reduce((total, answer, index) => {
-      if (answer === t.questions[index]?.correctAnswer) return total + 1;
-      if (answer >= 0) return total - penalty;
-      return total;
-    }, 0));
-    const percentage = t.questions.length ? Math.round((score / t.questions.length) * 100) : 0;
     const timeSpent = Math.max(0, t.duration * 60 - timeLeftRef.current);
     const questionTimes = questionTimesRef.current
       .slice(0, t.questions.length)
       .map(normalizeQuestionTime);
 
-    // Fire-and-forget; best effort on unmount / tab close.
-    supabase
-      .from('test_attempts')
-      .insert({
-        test_id: t.id,
-        student_id: s.id,
-        answers,
-        score: percentage,
+    // Keep the resumable row in progress; completion is the only terminal update.
+    if (currentAttemptIdRef.current) {
+      void supabase.from('test_attempts').update({
+        answers: mapDisplayedAnswersToOriginal(answers, questionOrderRef.current, optionOrderRef.current),
+        remaining_seconds: timeLeftRef.current,
         time_spent: timeSpent,
-        question_times: questionTimes,
-        status: 'unfinished',
-      } as any)
-      .then(() => {}, () => {});
+        question_times: mapDisplayedValuesToOriginal(questionTimes, questionOrderRef.current),
+        question_order: questionOrderRef.current,
+        option_order: optionOrderRef.current,
+        tab_switch_count: proctorCountsRef.current.tab,
+        fullscreen_exit_count: proctorCountsRef.current.fullscreen,
+        proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
+      } as any).eq('id', currentAttemptIdRef.current).eq('status', 'in_progress');
+    }
   };
 
   useEffect(() => {
@@ -600,17 +682,30 @@ export const StudentDashboard = () => {
       }
     }
 
+    if (test.enableProctoring || test.isScheduled) {
+      try {
+        if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      } catch {
+        toast.error('Fullscreen is required for this proctored test. Allow fullscreen and try again.');
+        return;
+      }
+    }
+
     // Check for saved progress
     let savedAnswers: number[] | null = null;
     let savedIndex = 0;
     let savedTimeLeft = test.duration * 60;
     let savedQuestionTimes: number[] = [];
     let savedMarkedQuestions: number[] = [];
+    let savedQuestionOrder: number[] | null = null;
+    let savedOptionOrder: number[][] | null = null;
+    let savedProgress: any = null;
     if (student) {
       try {
         const raw = localStorage.getItem(RESUME_KEY(student.id, test.id));
         if (raw) {
           const saved = JSON.parse(raw);
+          savedProgress = saved;
           if (
             saved &&
             Array.isArray(saved.answers) &&
@@ -629,6 +724,8 @@ export const StudentDashboard = () => {
               savedMarkedQuestions = Array.isArray(saved.markedQuestions)
                 ? saved.markedQuestions.filter((index: unknown) => Number.isInteger(index) && Number(index) >= 0 && Number(index) < test.questions.length).map(Number)
                 : [];
+              savedQuestionOrder = Array.isArray(saved.questionOrder) ? saved.questionOrder : null;
+              savedOptionOrder = Array.isArray(saved.optionOrder) ? saved.optionOrder : null;
               toast.success('Resumed your previous attempt');
             } else {
               localStorage.removeItem(RESUME_KEY(student.id, test.id));
@@ -643,6 +740,28 @@ export const StudentDashboard = () => {
     questionTimesRef.current = savedQuestionTimes.length
       ? savedQuestionTimes.slice(0, test.questions.length).concat(new Array(Math.max(0, test.questions.length - savedQuestionTimes.length)).fill(0))
       : new Array(test.questions.length).fill(0);
+    const qOrder = savedQuestionOrder?.length === test.questions.length
+      ? savedQuestionOrder
+      : deterministicOrder(test.questions.length, `${student?.id || user?.id}:${test.id}:questions`, !!test.shuffleQuestions);
+    const oOrder = savedOptionOrder?.length === test.questions.length
+      ? savedOptionOrder
+      : qOrder.map((originalIndex, displayIndex) => deterministicOrder(
+          test.questions[originalIndex]?.options?.length || 0,
+          `${student?.id || user?.id}:${test.id}:options:${displayIndex}`,
+          !!test.shuffleOptions,
+        ));
+    questionOrderRef.current = qOrder;
+    optionOrderRef.current = oOrder;
+    setQuestionOrder(qOrder);
+    setOptionOrder(oOrder);
+    const existingProctoring = savedAnswers ? savedProgress?.proctoring : null;
+    const counts = { tab: Number(existingProctoring?.tab_switches) || 0, fullscreen: Number(existingProctoring?.fullscreen_exits) || 0 };
+    proctorCountsRef.current = counts;
+    setProctorCounts(counts);
+    proctorEventsRef.current = Array.isArray(existingProctoring?.events) ? existingProctoring.events : [];
+    setProctorEvents(proctorEventsRef.current);
+    currentAttemptIdRef.current = savedAnswers ? savedProgress?.attemptId || null : null;
+    setActiveAttemptId(currentAttemptIdRef.current);
     questionStartRef.current = Date.now();
     // Reset abandon-tracking for the new attempt
     submittedRef.current = false;
@@ -661,6 +780,33 @@ export const StudentDashboard = () => {
     setTimeLeft(savedTimeLeft);
     setIsTestActive(true);
     setShowResults(false);
+
+    if (!currentAttemptIdRef.current && student) {
+      supabase.from('test_attempts').insert({
+        test_id: test.id,
+        student_id: student.id,
+        answers: mapDisplayedAnswersToOriginal(savedAnswers || new Array(test.questions.length).fill(-1), qOrder, oOrder),
+        score: 0,
+        time_spent: 0,
+        question_times: mapDisplayedValuesToOriginal(questionTimesRef.current, qOrder),
+        status: 'in_progress',
+        remaining_seconds: savedTimeLeft,
+        question_order: qOrder,
+        option_order: oOrder,
+        proctoring: { tab_switches: counts.tab, fullscreen_exits: counts.fullscreen, events: proctorEventsRef.current },
+        tab_switch_count: counts.tab,
+        fullscreen_exit_count: counts.fullscreen,
+      } as any).select('id').single().then(({ data, error }) => {
+        if (error) return;
+        currentAttemptIdRef.current = data.id;
+        setActiveAttemptId(data.id);
+        try {
+          const raw = localStorage.getItem(RESUME_KEY(student.id, test.id));
+          const progress = raw ? JSON.parse(raw) : {};
+          localStorage.setItem(RESUME_KEY(student.id, test.id), JSON.stringify({ ...progress, attemptId: data.id }));
+        } catch { /* local recovery remains best effort */ }
+      });
+    }
 
     toast.success(savedAnswers ? "Test resumed!" : "Test started! Good luck!");
   };
@@ -702,7 +848,8 @@ export const StudentDashboard = () => {
     isTestActiveRef.current = false;
 
     const penalty = (currentTest as any).negativeMarking || 0;
-    const rawScore = selectedAnswers.reduce((total, answer, index) => {
+    const canonicalAnswers = mapDisplayedAnswersToOriginal(selectedAnswers, questionOrderRef.current, optionOrderRef.current);
+    const rawScore = canonicalAnswers.reduce((total, answer, index) => {
       if (answer === currentTest.questions[index].correctAnswer) return total + 1;
       if (answer !== undefined && answer !== null && answer >= 0) return total - penalty;
       return total;
@@ -712,22 +859,41 @@ export const StudentDashboard = () => {
     const percentage = Math.round((score / currentTest.questions.length) * 100);
     const timeSpent = (currentTest.duration * 60) - timeLeft;
 
-    const questionTimes = questionTimesRef.current.slice(0, currentTest.questions.length).map(normalizeQuestionTime);
+    const questionTimes = mapDisplayedValuesToOriginal(questionTimesRef.current.slice(0, currentTest.questions.length).map(normalizeQuestionTime), questionOrderRef.current);
 
     try {
-      const { data, error } = await supabase
-        .from('test_attempts')
-        .insert({
-          test_id: currentTest.id,
-          student_id: student.id,
-          answers: selectedAnswers,
+      const completionPayload = {
           score: percentage,
+          answers: canonicalAnswers,
           time_spent: timeSpent,
           question_times: questionTimes,
           status: 'completed',
-        } as any)
-        .select()
-        .single();
+          remaining_seconds: 0,
+          question_order: questionOrderRef.current,
+          option_order: optionOrderRef.current,
+          tab_switch_count: proctorCountsRef.current.tab,
+          fullscreen_exit_count: proctorCountsRef.current.fullscreen,
+          proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
+        } as any;
+      if (!currentAttemptIdRef.current) {
+        const { data: startedAttempt, error: startError } = await supabase.from('test_attempts').insert({
+          test_id: currentTest.id,
+          student_id: student.id,
+          answers: canonicalAnswers,
+          score: 0,
+          time_spent: 0,
+          question_times: questionTimes,
+          status: 'in_progress',
+          remaining_seconds: timeLeft,
+          question_order: questionOrderRef.current,
+          option_order: optionOrderRef.current,
+        } as any).select('id').single();
+        if (startError) throw startError;
+        currentAttemptIdRef.current = startedAttempt.id;
+      }
+      const response = await supabase.from('test_attempts').update(completionPayload)
+        .eq('id', currentAttemptIdRef.current).eq('status', 'in_progress').select().single();
+      const { data, error } = response;
 
       if (error) throw error;
 
@@ -746,12 +912,17 @@ export const StudentDashboard = () => {
         timeSpent: data.time_spent,
         questionTimes: data.question_times || [],
         status: 'completed',
+        questionOrder: questionOrderRef.current,
+        optionOrder: optionOrderRef.current,
       };
 
       setAttempts([...attempts, attempt]);
       setCurrentAttempt(attempt);
       setIsTestActive(false);
       setShowResults(true);
+      currentAttemptIdRef.current = null;
+      setActiveAttemptId(null);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
       toast.success(`Test completed! Score: ${percentage}%`);
     } catch (error) {
       console.error('Error saving test attempt:', error);
@@ -1051,12 +1222,19 @@ export const StudentDashboard = () => {
 
   // Check for active test BEFORE checking student profile
   if (isTestActive && currentTest) {
-    const question = currentTest.questions[currentQuestionIndex];
+    const originalQuestionIndex = questionOrder[currentQuestionIndex] ?? currentQuestionIndex;
+    const question = currentTest.questions[originalQuestionIndex];
+    const displayedOptionOrder = optionOrder[currentQuestionIndex] || question.options.map((_, index) => index);
     
     return (
       <div className="min-h-screen bg-background">
         <div className="container mx-auto px-4 py-8">
           <div className="max-w-6xl mx-auto">
+            <div className="flex justify-end mb-3">
+              <Button size="sm" variant={omrMode ? "default" : "outline"} onClick={() => setOmrMode((value) => !value)}>
+                {omrMode ? "Standard CBT view" : "OMR bubble sheet"}
+              </Button>
+            </div>
             <Card className="mb-6">
               <CardHeader>
                 <div className="flex items-center justify-between">
@@ -1079,14 +1257,16 @@ export const StudentDashboard = () => {
               </CardHeader>
             </Card>
 
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_260px]">
+            <div className={`grid gap-6 ${omrMode ? "lg:grid-cols-[minmax(0,1fr)_minmax(280px,420px)]" : "lg:grid-cols-[minmax(0,1fr)_260px]"}`}>
             <Card>
               <CardHeader>
                 <CardTitle className="text-xl"><RichTextDisplay content={question.question} as="div" /></CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid gap-3">
-                  {question.options.map((option, index) => (
+                  {displayedOptionOrder.map((originalOptionIndex, index) => {
+                    const option = question.options[originalOptionIndex];
+                    return (
                     <Button
                       key={index}
                       variant={selectedAnswers[currentQuestionIndex] === index ? "default" : "outline"}
@@ -1097,7 +1277,8 @@ export const StudentDashboard = () => {
                       <span className="font-semibold mr-3">{String.fromCharCode(65 + index)}.</span>
                       <RichTextDisplay content={option} />
                     </Button>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="flex flex-wrap justify-between gap-3 pt-6">
@@ -1138,11 +1319,23 @@ export const StudentDashboard = () => {
             </Card>
             <Card className="h-fit lg:sticky lg:top-6">
               <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-base"><Flag className="h-4 w-4 text-warning" /> Question palette</CardTitle>
-                <CardDescription>{markedQuestions.length} marked for review</CardDescription>
+                <CardTitle className="flex items-center gap-2 text-base">{omrMode ? "OMR Bubble Sheet" : <><Flag className="h-4 w-4 text-warning" /> Question palette</>}</CardTitle>
+                <CardDescription>{markedQuestions.length} marked for review · fill one bubble per question</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="grid grid-cols-5 gap-2">
+                {omrMode ? <div className="max-h-[65vh] space-y-2 overflow-auto pr-1">
+                  {questionOrder.map((originalIndex, displayIndex) => (
+                    <div key={displayIndex} className="flex items-center gap-2 rounded-md border p-2">
+                      <Button size="sm" variant="ghost" className="h-8 w-8 shrink-0 p-0" onClick={() => setCurrentQuestionIndex(displayIndex)} aria-label={`Go to question ${displayIndex + 1}`}>{displayIndex + 1}</Button>
+                      <div className="flex flex-1 justify-around">
+                        {(optionOrder[displayIndex] || currentTest.questions[originalIndex].options.map((_, index) => index)).map((originalOption, displayedOption) => (
+                          <button key={displayedOption} type="button" aria-label={`Question ${displayIndex + 1}, option ${String.fromCharCode(65 + displayedOption)}`} onClick={() => { setCurrentQuestionIndex(displayIndex); const next = [...selectedAnswers]; next[displayIndex] = displayedOption; setSelectedAnswers(next); }} className={`h-8 w-8 rounded-full border text-xs font-semibold ${selectedAnswers[displayIndex] === displayedOption ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{String.fromCharCode(65 + displayedOption)}</button>
+                        ))}
+                      </div>
+                      <span className="text-[10px] text-muted-foreground">{currentTest.questions[originalIndex].options.length} choices</span>
+                    </div>
+                  ))}
+                </div> : <div className="grid grid-cols-5 gap-2">
                   {currentTest.questions.map((_, index) => {
                     const answered = isAnswered(selectedAnswers[index]);
                     const marked = markedQuestions.includes(index);
@@ -1164,7 +1357,7 @@ export const StudentDashboard = () => {
                       </Button>
                     );
                   })}
-                </div>
+                </div>}
                 <div className="mt-4 space-y-2 text-xs text-muted-foreground">
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-success bg-success" /> Answered</p>
                   <p className="flex items-center gap-2"><span className="h-3 w-3 rounded border border-warning bg-warning/15" /> Marked for review</p>
@@ -1175,12 +1368,29 @@ export const StudentDashboard = () => {
             </div>
           </div>
         </div>
+        <Dialog open={!!proctorWarning} onOpenChange={(open) => { if (!open) setProctorWarning(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Exam focus warning</DialogTitle>
+              <DialogDescription>
+                {proctorWarning?.type === 'fullscreen_exit' ? 'Fullscreen mode was exited.' : 'A tab switch or window focus change was detected.'}
+                {' '}Warning {proctorWarning?.count} of {currentTest.proctoringWarningLimit || 3}. The test will submit automatically when the warning limit is reached.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter><Button onClick={() => { setProctorWarning(null); if (currentTest.enableProctoring && !document.fullscreenElement) void document.documentElement.requestFullscreen().catch(() => {}); }}>Return to exam</Button></DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }
 
   // Check for results view
   if (showResults && currentTest && currentAttempt) {
+    const resultQuestions = questionOrder.map((originalIndex, displayIndex) => {
+      const originalQuestion = currentTest.questions[originalIndex];
+      const order = optionOrder[displayIndex] || originalQuestion.options.map((_, index) => index);
+      return { ...originalQuestion, options: order.map((index) => originalQuestion.options[index]), correctAnswer: order.indexOf(originalQuestion.correctAnswer) };
+    });
     return (
       <div className="min-h-screen bg-background">
         <div className="container mx-auto px-4 py-8">
@@ -1221,7 +1431,7 @@ export const StudentDashboard = () => {
                   <div>
                     <div className="text-3xl font-bold text-accent">
                       {selectedAnswers.filter((answer, index) => 
-                        Number(answer) === Number(currentTest.questions[index].correctAnswer)
+                        Number(answer) === Number(resultQuestions[index].correctAnswer)
                       ).length}/{currentTest.questions.length}
                     </div>
                     <p className="text-muted-foreground">Correct Answers</p>
@@ -1242,11 +1452,12 @@ export const StudentDashboard = () => {
                 <CardDescription>Review your answers and explanations</CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                {currentTest.questions.map((question, index) => {
+                {resultQuestions.map((question, index) => {
                   const userAnswer = selectedAnswers[index];
                   const isCorrect = isAnswerCorrect(userAnswer, question.correctAnswer);
                   const answered = isAnswered(userAnswer);
-                  const qTime = normalizeQuestionTime((currentAttempt.questionTimes || [])[index] ?? 0);
+      const originalIndex = questionOrder[index] ?? index;
+      const qTime = normalizeQuestionTime((currentAttempt.questionTimes || [])[originalIndex] ?? 0);
 
                   
                   return (

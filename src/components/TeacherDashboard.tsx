@@ -92,6 +92,7 @@ export const TeacherDashboard = () => {
   const [testFilterChapterId, setTestFilterChapterId] = useState('');
   const [newCourseClassId, setNewCourseClassId] = useState('');
   const [isCreatingTest, setIsCreatingTest] = useState(false);
+  const [visibilityUpdatingTestId, setVisibilityUpdatingTestId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<'teacher' | 'operator' | null>(null);
 
   const [newChapter, setNewChapter] = useState({ name: '', description: '', courseId: '' });
@@ -107,6 +108,10 @@ export const TeacherDashboard = () => {
     closeAfterSchedule: false,
     singleAttempt: false,
     negativeMarking: 0,
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    enableProctoring: false,
+    proctoringWarningLimit: 3,
   });
 
   // Load data from Supabase
@@ -176,7 +181,11 @@ export const TeacherDashboard = () => {
           isLocked: (t as any).is_locked || true,
           closeAfterSchedule: (t as any).close_after_schedule || false,
           singleAttempt: (t as any).single_attempt || false,
-          negativeMarking: Number((t as any).negative_marking) || 0
+          negativeMarking: Number((t as any).negative_marking) || 0,
+          shuffleQuestions: Boolean((t as any).shuffle_questions),
+          shuffleOptions: Boolean((t as any).shuffle_options),
+          enableProctoring: Boolean((t as any).enable_proctoring),
+          proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
 
         })) || [];
 
@@ -458,7 +467,11 @@ export const TeacherDashboard = () => {
           is_pro: newTest.isPro,
           close_after_schedule: newTest.closeAfterSchedule,
           single_attempt: newTest.singleAttempt,
-          negative_marking: newTest.negativeMarking || 0
+          negative_marking: newTest.negativeMarking || 0,
+          shuffle_questions: newTest.shuffleQuestions,
+          shuffle_options: newTest.shuffleOptions,
+          enable_proctoring: newTest.enableProctoring,
+          proctoring_warning_limit: newTest.proctoringWarningLimit,
         } as any)
         .select()
         .single();
@@ -478,7 +491,11 @@ export const TeacherDashboard = () => {
         isPro: (data as any).is_pro || false,
         closeAfterSchedule: (data as any).close_after_schedule || false,
         singleAttempt: (data as any).single_attempt || false,
-        negativeMarking: Number((data as any).negative_marking) || 0
+        negativeMarking: Number((data as any).negative_marking) || 0,
+        shuffleQuestions: Boolean((data as any).shuffle_questions),
+        shuffleOptions: Boolean((data as any).shuffle_options),
+        enableProctoring: Boolean((data as any).enable_proctoring),
+        proctoringWarningLimit: Number((data as any).proctoring_warning_limit) || 3,
       };
 
       setTests(prev => [transformedTest, ...prev]);
@@ -495,6 +512,10 @@ export const TeacherDashboard = () => {
         closeAfterSchedule: false,
         singleAttempt: false,
         negativeMarking: 0,
+        shuffleQuestions: false,
+        shuffleOptions: false,
+        enableProctoring: false,
+        proctoringWarningLimit: 3,
       });
       toast.success('Test created successfully!');
     } catch (error) {
@@ -635,14 +656,36 @@ export const TeacherDashboard = () => {
   });
 
   const handleToggleTestVisibility = async (test: Test, visible: boolean) => {
+    if (visibilityUpdatingTestId) return;
+    const previousVisibility = test.isVisible !== false;
+    setVisibilityUpdatingTestId(test.id);
+    setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: visible } : item));
     try {
-      const { error } = await supabase.from('tests').update({ is_visible: visible } as any).eq('id', test.id);
+      const { data, error } = await supabase
+        .from('tests')
+        .update({ is_visible: visible })
+        .eq('id', test.id)
+        .select('id, is_visible')
+        .maybeSingle();
       if (error) throw error;
-      setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: visible } : item));
-      toast.success(visible ? 'Test is now visible to students' : 'Test hidden from students');
+      if (!data) throw new Error('Test was not updated. You may not have permission to change this test.');
+      setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: data.is_visible } : item));
+      toast.success(data.is_visible ? 'Test is now visible to students' : 'Test hidden from students');
     } catch (error) {
       console.error('Failed to update test visibility:', error);
-      toast.error('Failed to update test visibility');
+      setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: previousVisibility } : item));
+      const message = error && typeof error === 'object' && 'message' in error
+        ? String((error as { message?: unknown }).message || '')
+        : error instanceof Error ? error.message : '';
+      toast.error(
+        /statement timeout|57014/i.test(message)
+          ? 'Database permission timeout: run fix-test-visibility-timeout.sql in Supabase SQL Editor.'
+          : /is_visible|schema cache|column/i.test(message)
+          ? 'Database update required: run fix-test-visibility.sql in Supabase SQL Editor.'
+          : message || 'Failed to update test visibility',
+      );
+    } finally {
+      setVisibilityUpdatingTestId(null);
     }
   };
 
@@ -1638,7 +1681,7 @@ export const TeacherDashboard = () => {
                         </Label>
                       </div>
                       <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
-                        <Checkbox id={`visible-${test.id}`} checked={test.isVisible !== false} onCheckedChange={(checked) => handleToggleTestVisibility(test, checked === true)} />
+                        <Checkbox id={`visible-${test.id}`} checked={test.isVisible !== false} disabled={visibilityUpdatingTestId === test.id} onCheckedChange={(checked) => handleToggleTestVisibility(test, checked === true)} />
                         <Label htmlFor={`visible-${test.id}`} className="text-xs flex items-center gap-1 cursor-pointer text-muted-foreground">
                           <Eye className="h-3 w-3" /> Visible to students
                         </Label>
@@ -1822,6 +1865,13 @@ export const TeacherDashboard = () => {
                   <p className="text-xs text-muted-foreground">
                     0 = no penalty. e.g. 0.25 deducts a quarter mark for each wrong answer.
                   </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleQuestions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))} /> Shuffle question order per student</label>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleOptions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleOptions: e.target.checked }))} /> Shuffle answer options per student</label>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.enableProctoring} onChange={(e) => setNewTest((prev) => ({ ...prev, enableProctoring: e.target.checked }))} /> Require fullscreen and monitor focus changes</label>
+                  {newTest.enableProctoring && <div className="space-y-1"><Label htmlFor="proctor-warning-limit">Warnings before auto-submit</Label><Input id="proctor-warning-limit" type="number" min="1" max="10" value={newTest.proctoringWarningLimit} onChange={(e) => setNewTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div>}
                 </div>
 
 

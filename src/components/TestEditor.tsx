@@ -86,13 +86,17 @@ export const TestEditor = ({ test, chapters, courses, classes, onSave, onCancel 
           close_after_schedule: editingTest.closeAfterSchedule ?? false,
           single_attempt: editingTest.singleAttempt ?? false,
           negative_marking: editingTest.negativeMarking ?? 0,
+          shuffle_questions: editingTest.shuffleQuestions ?? false,
+          shuffle_options: editingTest.shuffleOptions ?? false,
+          enable_proctoring: editingTest.enableProctoring ?? false,
+          proctoring_warning_limit: editingTest.proctoringWarningLimit ?? 3,
         } as any)
         .eq('id', editingTest.id);
 
       if (error) throw error;
 
       toast.success('Test updated successfully!');
-      onSave(editingTest);
+      onSave({ ...editingTest, negativeMarking: editingTest.negativeMarking ?? 0 });
     } catch (error) {
       console.error('Error updating test:', error);
       toast.error('Failed to update test');
@@ -226,6 +230,13 @@ export const TestEditor = ({ test, chapters, courses, classes, onSave, onCancel 
                 onChange={(e) => setEditingTest(prev => ({ ...prev, negativeMarking: Math.max(0, parseFloat(e.target.value) || 0) }))}
               />
               <p className="text-xs text-muted-foreground">0 = no penalty for wrong answers.</p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.shuffleQuestions} onChange={(e) => setEditingTest((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))} /> Shuffle question order per student</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.shuffleOptions} onChange={(e) => setEditingTest((prev) => ({ ...prev, shuffleOptions: e.target.checked }))} /> Shuffle answer options per student</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.enableProctoring} onChange={(e) => setEditingTest((prev) => ({ ...prev, enableProctoring: e.target.checked }))} /> Require fullscreen and monitor focus changes</label>
+              {editingTest.enableProctoring && <div className="space-y-1"><Label htmlFor="edit-proctor-warning-limit">Warnings before auto-submit</Label><Input id="edit-proctor-warning-limit" type="number" min="1" max="10" value={editingTest.proctoringWarningLimit ?? 3} onChange={(e) => setEditingTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div>}
             </div>
 
 
