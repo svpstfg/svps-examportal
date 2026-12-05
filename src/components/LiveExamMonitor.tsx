@@ -1,0 +1,204 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Clock3, Radio, ShieldAlert, UserRound } from "lucide-react";
+import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
+import { Class, Course, Chapter, Test, Question } from "@/types";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+
+type AttemptRow = {
+  id: string;
+  test_id: string;
+  student_id: string;
+  answers: number[];
+  score: number;
+  time_spent: number;
+  remaining_seconds: number | null;
+  current_question_index: number;
+  question_times: number[];
+  tab_switch_count: number;
+  fullscreen_exit_count: number;
+  proctoring: any;
+  status: string;
+  created_at: string;
+  completed_at: string;
+  updated_at: string;
+  students: { name: string; email: string } | null;
+};
+
+interface Props {
+  classes: Class[];
+  courses: Course[];
+  chapters: Chapter[];
+  tests: Test[];
+}
+
+export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) => {
+  const [classId, setClassId] = useState("all");
+  const [testId, setTestId] = useState("");
+  const [attempts, setAttempts] = useState<AttemptRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [confirmAttempt, setConfirmAttempt] = useState<AttemptRow | null>(null);
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [, setClock] = useState(0);
+
+  const classIdForTest = useCallback((test: Test) => {
+    const chapter = chapters.find((item) => item.id === test.chapterId);
+    const course = courses.find((item) => item.id === chapter?.courseId);
+    return course?.classId || "";
+  }, [chapters, courses]);
+
+  const visibleTests = useMemo(() => tests.filter((test) => classId === "all" || classIdForTest(test) === classId), [tests, classId, classIdForTest]);
+  const selectedTest = tests.find((test) => test.id === testId);
+
+  useEffect(() => {
+    if (testId && visibleTests.some((test) => test.id === testId)) return;
+    let cancelled = false;
+    const chooseTest = async () => {
+      const testIds = visibleTests.map((test) => test.id);
+      if (!testIds.length) { setTestId(""); return; }
+      const { data } = await supabase.from("test_attempts").select("test_id").in("test_id", testIds).eq("status", "in_progress").limit(1);
+      if (!cancelled) setTestId(data?.[0]?.test_id || testIds[0]);
+    };
+    void chooseTest();
+    return () => { cancelled = true; };
+  }, [visibleTests, testId]);
+
+  const loadAttempts = useCallback(async () => {
+    if (!testId) { setAttempts([]); return; }
+    setLoading(true);
+    const recentSince = new Date(Date.now() - 15 * 60_000).toISOString();
+    const [activeResult, recentResult] = await Promise.all([
+      supabase.from("test_attempts").select("*, students(name,email)").eq("test_id", testId).eq("status", "in_progress").order("updated_at", { ascending: false }),
+      supabase.from("test_attempts").select("*, students(name,email)").eq("test_id", testId).eq("status", "completed").gte("completed_at", recentSince).order("completed_at", { ascending: false }),
+    ]);
+    if (activeResult.error || recentResult.error) {
+      console.error("Live exam monitor load failed:", activeResult.error || recentResult.error);
+      toast.error("Could not load live attempts. Check the monitor migration and teacher access policies.");
+      setLoading(false);
+      return;
+    }
+    const merged = [...(activeResult.data || []), ...(recentResult.data || [])] as unknown as AttemptRow[];
+    setAttempts(merged.sort((a, b) => new Date(b.updated_at || b.completed_at).getTime() - new Date(a.updated_at || a.completed_at).getTime()));
+    setLoading(false);
+  }, [testId]);
+
+  useEffect(() => { void loadAttempts(); }, [loadAttempts]);
+
+  useEffect(() => {
+    if (!testId) return;
+    const channel = supabase.channel("live-exam-monitor")
+      .on("postgres_changes", { event: "*", schema: "public", table: "test_attempts", filter: `test_id=eq.${testId}` }, () => { void loadAttempts(); })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [testId, loadAttempts]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setClock((value) => value + 1), 5_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const forceSubmit = async () => {
+    const row = confirmAttempt;
+    if (!row || !selectedTest) return;
+    setProcessingId(row.id);
+    const questions = selectedTest.questions as Question[];
+    const answers = row.answers || [];
+    const totalMarks = questions.length || 1;
+    const rawMarks = answers.reduce((marks, answer, index) => {
+      if (answer === questions[index]?.correctAnswer) return marks + 1;
+      if (answer >= 0) return marks - (selectedTest.negativeMarking || 0);
+      return marks;
+    }, 0);
+    const score = Math.round(Math.max(0, rawMarks) / totalMarks * 100);
+    const { error } = await supabase.from("test_attempts").update({
+      status: "completed",
+      score,
+      completed_at: new Date().toISOString(),
+      remaining_seconds: 0,
+      time_spent: Math.max(0, selectedTest.duration * 60 - (row.remaining_seconds || 0)),
+    } as any).eq("id", row.id).eq("status", "in_progress");
+    if (error) toast.error("Could not force-submit this attempt. Check the monitor migration and teacher permissions.");
+    else toast.success(`Submitted ${row.students?.name || "student"}'s exam.`);
+    setProcessingId(null);
+    setConfirmAttempt(null);
+    void loadAttempts();
+  };
+
+  const sendWarning = async (row: AttemptRow) => {
+    const channel = supabase.channel(`exam-warning-${row.id}`);
+    await channel.subscribe();
+    const result = await channel.send({
+      type: "broadcast",
+      event: "teacher_warning",
+      payload: { message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.", at: new Date().toISOString() },
+    });
+    await supabase.removeChannel(channel);
+    if (result !== "ok") toast.error("Warning could not be delivered to this student's exam.");
+    else toast.success(`Warning sent to ${row.students?.name || "student"}.`);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-2xl font-semibold"><Radio className="h-6 w-6 text-primary" /> Live Exam Monitor</h2>
+          <p className="text-sm text-muted-foreground">Monitor active students, integrity events, and recent submissions.</p>
+        </div>
+        <Badge variant="outline" className="gap-2"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" /> LIVE</Badge>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Select value={classId} onValueChange={setClassId}>
+          <SelectTrigger><SelectValue placeholder="Select class" /></SelectTrigger>
+          <SelectContent><SelectItem value="all">All classes</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+        </Select>
+        <Select value={testId} onValueChange={setTestId}>
+          <SelectTrigger><SelectValue placeholder="Select test" /></SelectTrigger>
+          <SelectContent>{visibleTests.map((item) => <SelectItem key={item.id} value={item.id}>{item.title}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>
+
+      {!testId ? <Card><CardContent className="py-10 text-center text-muted-foreground">Create a test to use the live monitor.</CardContent></Card> : loading && attempts.length === 0 ? <Card><CardContent className="py-10 text-center text-muted-foreground">Loading attempts…</CardContent></Card> : attempts.length === 0 ? <Card><CardHeader><CardTitle className="text-base">No recent attempts</CardTitle><CardDescription>Active exams and submissions from the last 15 minutes will appear here.</CardDescription></CardHeader></Card> : (
+        <div className="grid gap-4 xl:grid-cols-2">
+          {attempts.map((row) => {
+            const questionTotal = selectedTest?.questions.length || 0;
+            const answered = (row.answers || []).filter((answer) => answer >= 0).length;
+            const progress = questionTotal ? Math.round(answered / questionTotal * 100) : 0;
+            const staleSeconds = (Date.now() - new Date(row.updated_at || row.completed_at).getTime()) / 1000;
+            const connection = row.status === "completed" ? "Submitted" : staleSeconds <= 25 ? "Active" : staleSeconds <= 60 ? "Idle / Offline" : "Offline";
+            const violations = (row.tab_switch_count || 0) + (row.fullscreen_exit_count || 0);
+            const studentName = row.students?.name || row.students?.email || `Student ${row.student_id.slice(0, 8)}`;
+            const events = Array.isArray(row.proctoring?.events) ? row.proctoring.events as { type: string; at: string }[] : [];
+            return (
+              <Card key={row.id} className={violations ? "border-amber-500/50 bg-amber-500/[0.035]" : ""}>
+                <CardHeader className="space-y-3 pb-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center gap-2"><UserRound className="h-4 w-4 text-muted-foreground" /><div><CardTitle className="text-base">{studentName}</CardTitle><CardDescription>{row.students?.email || `ID ${row.student_id.slice(0, 8)}`}</CardDescription></div></div>
+                    <Badge variant={connection === "Active" ? "default" : connection === "Submitted" ? "secondary" : "outline"} className={connection === "Active" ? "bg-emerald-600 hover:bg-emerald-600" : connection === "Offline" ? "border-destructive text-destructive" : connection === "Idle / Offline" ? "border-amber-500 text-amber-700" : ""}>{connection}</Badge>
+                  </div>
+                  <div className="space-y-2"><div className="flex justify-between text-sm"><span>Answered {answered} / {questionTotal}</span><span>Q{Math.min((row.current_question_index || 0) + 1, questionTotal)} / {questionTotal}</span></div><Progress value={progress} /></div>
+                  <div className="flex flex-wrap gap-2 text-sm text-muted-foreground"><span className="inline-flex items-center gap-1"><Clock3 className="h-4 w-4" />{row.status === "completed" ? "Submitted" : `${Math.floor((row.remaining_seconds || 0) / 60)}:${String((row.remaining_seconds || 0) % 60).padStart(2, "0")} left`}</span><span>Updated {Math.max(0, Math.floor(staleSeconds))}s ago</span></div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-2"><Badge variant={row.tab_switch_count ? "destructive" : "outline"} className="gap-1"><ShieldAlert className="h-3 w-3" />Tab Switches: {row.tab_switch_count || 0}</Badge><Badge variant={row.fullscreen_exit_count ? "destructive" : "outline"} className="gap-1"><AlertTriangle className="h-3 w-3" />Full-Screen Exits: {row.fullscreen_exit_count || 0}</Badge></div>
+                  {events.length > 0 && <details className="rounded-md border px-3 py-2 text-sm"><summary className="cursor-pointer font-medium">Recent integrity events ({events.length})</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{events.slice(-12).reverse().map((event, index) => <li key={`${event.at}-${index}`}>{event.type.replace(/_/g, " ")} · {new Date(event.at).toLocaleString()}</li>)}</ul></details>}
+                  {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)}>Send Warning</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <AlertDialog open={!!confirmAttempt} onOpenChange={(open) => !open && setConfirmAttempt(null)}>
+        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Force-submit this exam?</AlertDialogTitle><AlertDialogDescription>This will finalize {confirmAttempt?.students?.name || "this student's"} current answers, calculate the score, and close the attempt.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={(event) => { event.preventDefault(); void forceSubmit(); }}>Force Submit</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};
+

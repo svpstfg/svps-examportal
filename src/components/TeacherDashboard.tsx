@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { Plus, BookOpen, Clock, Users, Edit, Trash2, Image, GraduationCap, FolderOpen, CalendarIcon, Eye, Copy, Crown, FileText, BarChart3, Trophy, Download, UsersRound, MessageCircle, Megaphone, FileQuestion, Sparkles, LayoutDashboard, Share2, Lock, FileJson, Library, Activity, CheckCircle2, Settings } from "lucide-react";
+import { Plus, BookOpen, Clock, Users, Edit, Trash2, Image, GraduationCap, FolderOpen, CalendarIcon, Eye, Copy, Crown, FileText, BarChart3, Trophy, Download, UsersRound, MessageCircle, Megaphone, FileQuestion, Sparkles, LayoutDashboard, Share2, Lock, FileJson, Library, Activity, CheckCircle2, Settings, Radio } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import {
@@ -66,6 +66,7 @@ import { Calendar as CalendarUI } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { formatDateOnly, parseDateOnly } from "@/lib/scheduledDate";
+import { LiveExamMonitor } from "@/components/LiveExamMonitor";
 
 export const TeacherDashboard = () => {
   const { user } = useAuth();
@@ -83,7 +84,8 @@ export const TeacherDashboard = () => {
   const [pdfShowOptions, setPdfShowOptions] = useState(true);
   const [participationTest, setParticipationTest] = useState<Test | null>(null);
   const [testToDelete, setTestToDelete] = useState<Test | null>(null);
-  const [sidebarSection, setSidebarSection] = useState<null | 'pyq' | 'doubts' | 'notices' | 'leaderboard' | 'talent' | 'upgrades' | 'reexams' | 'share-signup' | 'users' | 'ai-usage' | 'question-bank' | 'attempts' | 'settings'>(null);
+  const [sidebarSection, setSidebarSection] = useState<null | 'pyq' | 'doubts' | 'notices' | 'leaderboard' | 'talent' | 'upgrades' | 'reexams' | 'share-signup' | 'users' | 'ai-usage' | 'question-bank' | 'attempts' | 'settings' | 'live-monitor'>(null);
+  const [hasLiveAttempts, setHasLiveAttempts] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'classes' | 'students' | 'courses' | 'chapters' | 'create-test' | 'tests'>('classes');
@@ -94,6 +96,22 @@ export const TeacherDashboard = () => {
   const [isCreatingTest, setIsCreatingTest] = useState(false);
   const [visibilityUpdatingTestId, setVisibilityUpdatingTestId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<'teacher' | 'operator' | null>(null);
+
+  useEffect(() => {
+    const testIds = tests.map((test) => test.id);
+    const refreshLiveCount = async () => {
+      if (!testIds.length) { setHasLiveAttempts(false); return; }
+      const { count, error } = await supabase.from('test_attempts').select('id', { count: 'exact', head: true }).in('test_id', testIds).eq('status', 'in_progress');
+      if (error) console.warn('Could not refresh live exam count:', error);
+      else setHasLiveAttempts((count || 0) > 0);
+    };
+    void refreshLiveCount();
+    if (!testIds.length) return;
+    const channel = supabase.channel('teacher-live-attempt-count')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'test_attempts' }, () => { void refreshLiveCount(); })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [tests]);
 
   const [newChapter, setNewChapter] = useState({ name: '', description: '', courseId: '' });
   const [newTest, setNewTest] = useState({
@@ -789,6 +807,7 @@ export const TeacherDashboard = () => {
     { key: 'doubts' as const, label: 'Doubts', icon: MessageCircle },
     { key: 'notices' as const, label: 'Notices', icon: Megaphone },
     { key: 'leaderboard' as const, label: 'Leaderboard', icon: Trophy },
+    { key: 'live-monitor' as const, label: 'Live Monitor', icon: Radio },
     { key: 'attempts' as const, label: 'Successful Attempts', icon: CheckCircle2 },
     { key: 'talent' as const, label: 'Talent Search', icon: Sparkles },
     { key: 'upgrades' as const, label: 'Upgrades', icon: Sparkles },
@@ -831,6 +850,8 @@ export const TeacherDashboard = () => {
         );
       case 'attempts':
         return <AttemptedStudents classes={classes} />;
+      case 'live-monitor':
+        return <LiveExamMonitor classes={classes} courses={courses} chapters={chapters} tests={tests} />;
       case 'talent':
         return <TalentSearch classes={classes} />;
       case 'upgrades':
@@ -974,6 +995,7 @@ export const TeacherDashboard = () => {
                       >
                         <item.icon className="h-4 w-4" />
                         <span>{item.label}</span>
+                        {item.key === 'live-monitor' && hasLiveAttempts && <span className="ml-auto h-2 w-2 animate-pulse rounded-full bg-emerald-500" aria-label="Active exams" />}
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   ))}

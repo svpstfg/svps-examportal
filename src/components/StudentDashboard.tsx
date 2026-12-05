@@ -44,7 +44,7 @@ import { UpgradeBanner } from "./UpgradeBanner";
 import { ReexamRequestButton } from "./ReexamRequestButton";
 import { LearningPlan } from "./LearningPlan";
 import { formatDateOnly, parseDateOnly } from "@/lib/scheduledDate";
-import { deterministicOrder, mapDisplayedAnswersToOriginal, mapDisplayedValuesToOriginal } from "@/lib/examShuffle";
+import { deterministicOrder, mapDisplayedAnswersToOriginal, mapDisplayedValuesToOriginal, mapOriginalAnswersToDisplayed } from "@/lib/examShuffle";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const RESUME_KEY = (studentId: string, testId: string) => `test_progress_${studentId}_${testId}`;
@@ -103,6 +103,7 @@ export const StudentDashboard = () => {
   const [showResults, setShowResults] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
+  const currentQuestionIndexRef = useRef(0);
   const [currentAttempt, setCurrentAttempt] = useState<TestAttempt | null>(null);
   const [viewingAnswerSheet, setViewingAnswerSheet] = useState<{ attempt: TestAttempt; test: Test } | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -513,6 +514,7 @@ export const StudentDashboard = () => {
         remaining_seconds: timeLeftRef.current,
         time_spent: Math.max(0, activeTest.duration * 60 - timeLeftRef.current),
         question_times: mapDisplayedValuesToOriginal(questionTimesRef.current.slice(0, activeTest.questions.length).map(normalizeQuestionTime), questionOrderRef.current),
+        current_question_index: currentQuestionIndexRef.current,
         question_order: questionOrderRef.current,
         option_order: optionOrderRef.current,
         tab_switch_count: proctorCountsRef.current.tab,
@@ -523,7 +525,7 @@ export const StudentDashboard = () => {
     };
     const id = window.setInterval(() => { void sync(); }, 10_000);
     return () => window.clearInterval(id);
-  }, [isTestActive, currentTest, student, selectedAnswers, timeLeft, activeAttemptId]);
+  }, [isTestActive, currentTest, student, activeAttemptId]);
 
   useEffect(() => {
     if (!isTestActive || (!currentTest?.enableProctoring && !currentTest?.isScheduled)) return;
@@ -561,6 +563,49 @@ export const StudentDashboard = () => {
     };
   }, [isTestActive, currentTest]);
 
+  useEffect(() => {
+    if (!isTestActive || !activeAttemptId || !student) return;
+    const channel = supabase.channel(`student-attempt-${activeAttemptId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'test_attempts', filter: `id=eq.${activeAttemptId}` }, ({ new: updated }: any) => {
+        if (updated.status !== 'completed' || submittedRef.current || !currentTestRef.current) return;
+        const activeTest = currentTestRef.current;
+        const canonicalAnswers = Array.isArray(updated.answers) ? updated.answers as number[] : [];
+        const displayedAnswers = mapOriginalAnswersToDisplayed(canonicalAnswers, questionOrderRef.current, optionOrderRef.current);
+        selectedAnswersRef.current = displayedAnswers;
+        setSelectedAnswers(displayedAnswers);
+        submittedRef.current = true;
+        isTestActiveRef.current = false;
+        const attempt: TestAttempt = {
+          id: updated.id,
+          testId: updated.test_id,
+          studentId: updated.student_id,
+          answers: canonicalAnswers,
+          score: Number(updated.score) || 0,
+          completedAt: new Date(updated.completed_at || Date.now()),
+          timeSpent: Number(updated.time_spent) || 0,
+          questionTimes: updated.question_times || [],
+          status: 'completed',
+          questionOrder: questionOrderRef.current,
+          optionOrder: optionOrderRef.current,
+        };
+        setCurrentAttempt(attempt);
+        setAttempts((previous) => [...previous.filter((item) => item.id !== attempt.id), attempt]);
+        setTimeLeft(0);
+        setIsTestActive(false);
+        setActiveAttemptId(null);
+        currentAttemptIdRef.current = null;
+        setShowResults(true);
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        try { localStorage.removeItem(RESUME_KEY(student.id, activeTest.id)); } catch { /* ignore */ }
+        toast.info('Your teacher submitted the exam. Your result is ready.');
+      })
+      .on('broadcast', { event: 'teacher_warning' }, ({ payload }: any) => {
+        toast.warning(payload?.message || 'Your teacher sent you a warning.', { duration: 12_000 });
+      })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [isTestActive, activeAttemptId, student]);
+
   // Track time spent per question while the test is active.
   useEffect(() => {
     if (!isTestActive || !currentTest) return;
@@ -581,6 +626,7 @@ export const StudentDashboard = () => {
   useEffect(() => { timeLeftRef.current = timeLeft; }, [timeLeft]);
   useEffect(() => { currentTestRef.current = currentTest; }, [currentTest]);
   useEffect(() => { studentRef.current = student; }, [student]);
+  useEffect(() => { currentQuestionIndexRef.current = currentQuestionIndex; }, [currentQuestionIndex]);
 
   // Record an "unfinished" attempt when a student leaves mid-test without submitting.
   const saveUnfinishedAttempt = () => {
@@ -605,6 +651,7 @@ export const StudentDashboard = () => {
         remaining_seconds: timeLeftRef.current,
         time_spent: timeSpent,
         question_times: mapDisplayedValuesToOriginal(questionTimes, questionOrderRef.current),
+        current_question_index: currentQuestionIndexRef.current,
         question_order: questionOrderRef.current,
         option_order: optionOrderRef.current,
         tab_switch_count: proctorCountsRef.current.tab,
@@ -775,6 +822,7 @@ export const StudentDashboard = () => {
     timeLeftRef.current = savedTimeLeft;
     setCurrentTest(test);
     setCurrentQuestionIndex(savedIndex);
+    currentQuestionIndexRef.current = savedIndex;
     setSelectedAnswers(savedAnswers || new Array(test.questions.length).fill(-1));
     setMarkedQuestions(savedMarkedQuestions);
     setTimeLeft(savedTimeLeft);
@@ -789,6 +837,7 @@ export const StudentDashboard = () => {
         score: 0,
         time_spent: 0,
         question_times: mapDisplayedValuesToOriginal(questionTimesRef.current, qOrder),
+        current_question_index: savedIndex,
         status: 'in_progress',
         remaining_seconds: savedTimeLeft,
         question_order: qOrder,
@@ -867,6 +916,7 @@ export const StudentDashboard = () => {
           answers: canonicalAnswers,
           time_spent: timeSpent,
           question_times: questionTimes,
+          current_question_index: currentQuestionIndexRef.current,
           status: 'completed',
           remaining_seconds: 0,
           question_order: questionOrderRef.current,
