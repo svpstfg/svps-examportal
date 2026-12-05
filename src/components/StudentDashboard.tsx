@@ -134,6 +134,51 @@ export const StudentDashboard = () => {
   const timeLeftRef = useRef(0);
   const currentTestRef = useRef<Test | null>(null);
   const studentRef = useRef<Student | null>(null);
+  const progressSyncInFlightRef = useRef(false);
+  const progressSyncPendingRef = useRef(false);
+  const lastProgressSyncErrorAtRef = useRef(0);
+
+  const syncAttemptProgress = async () => {
+    const activeTest = currentTestRef.current;
+    const activeStudent = studentRef.current;
+    const attemptId = currentAttemptIdRef.current;
+    const sessionId = activeSessionIdRef.current;
+    if (!activeTest || !activeStudent || !attemptId || !sessionId) return;
+    if (progressSyncInFlightRef.current) { progressSyncPendingRef.current = true; return; }
+    progressSyncInFlightRef.current = true;
+    try {
+      const originalAnswers = mapDisplayedAnswersToOriginal(selectedAnswersRef.current, questionOrderRef.current, optionOrderRef.current);
+      const { data, error } = await supabase.from('test_attempts').update({
+        answers: originalAnswers,
+        remaining_seconds: timeLeftRef.current,
+        last_seen_at: new Date().toISOString(),
+        time_spent: Math.max(0, activeTest.duration * 60 - timeLeftRef.current),
+        question_times: mapDisplayedValuesToOriginal(questionTimesRef.current.slice(0, activeTest.questions.length).map(normalizeQuestionTime), questionOrderRef.current),
+        current_question_index: currentQuestionIndexRef.current,
+        question_order: questionOrderRef.current,
+        option_order: optionOrderRef.current,
+        tab_switch_count: proctorCountsRef.current.tab,
+        fullscreen_exit_count: proctorCountsRef.current.fullscreen,
+        proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
+        exam_session_id: sessionId,
+      } as any).eq('id', attemptId).eq('status', 'in_progress').eq('exam_session_id', sessionId).select('id').maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('The active attempt was not updated. It may have been submitted or replaced in another session.');
+    } catch (error) {
+      console.warn('Progress sync failed; local recovery is available.', error);
+      const now = Date.now();
+      if (now - lastProgressSyncErrorAtRef.current > 30_000) {
+        lastProgressSyncErrorAtRef.current = now;
+        toast.error(`Could not sync exam progress. Your local answers are saved. ${error instanceof Error ? error.message : ''}`);
+      }
+    } finally {
+      progressSyncInFlightRef.current = false;
+      if (progressSyncPendingRef.current) {
+        progressSyncPendingRef.current = false;
+        void syncAttemptProgress();
+      }
+    }
+  };
 
   const handleDownloadResultPdf = async () => {
     const node = resultRef.current;
@@ -491,8 +536,10 @@ export const StudentDashboard = () => {
     if (!isTestActive || !currentTest || !student) return;
     const save = () => {
       try {
+        const activeStudent = studentRef.current;
+        if (!activeStudent) return;
         localStorage.setItem(
-          RESUME_KEY(student.id, currentTest.id),
+          RESUME_KEY(activeStudent.id, currentTest.id),
           JSON.stringify({
             answers: selectedAnswers,
             currentIndex: currentQuestionIndex,
@@ -518,28 +565,8 @@ export const StudentDashboard = () => {
   // Keep the durable attempt in sync alongside the local recovery snapshot.
   useEffect(() => {
     if (!isTestActive || !currentTest || !student || !activeAttemptId) return;
-    const sync = async () => {
-      const activeTest = currentTestRef.current;
-      const activeStudent = studentRef.current;
-      if (!activeTest || !activeStudent) return;
-      const originalAnswers = mapDisplayedAnswersToOriginal(selectedAnswersRef.current, questionOrderRef.current, optionOrderRef.current);
-      const { error } = await supabase.from('test_attempts').update({
-        answers: originalAnswers,
-        remaining_seconds: timeLeftRef.current,
-        last_seen_at: new Date().toISOString(),
-        time_spent: Math.max(0, activeTest.duration * 60 - timeLeftRef.current),
-        question_times: mapDisplayedValuesToOriginal(questionTimesRef.current.slice(0, activeTest.questions.length).map(normalizeQuestionTime), questionOrderRef.current),
-        current_question_index: currentQuestionIndexRef.current,
-        question_order: questionOrderRef.current,
-        option_order: optionOrderRef.current,
-        tab_switch_count: proctorCountsRef.current.tab,
-        fullscreen_exit_count: proctorCountsRef.current.fullscreen,
-        proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
-        exam_session_id: activeSessionIdRef.current,
-      } as any).eq('id', activeAttemptId).eq('status', 'in_progress').eq('exam_session_id', activeSessionIdRef.current);
-      if (error && error.code !== 'PGRST116') console.warn('Progress sync failed; local recovery is available.', error);
-    };
-    const id = window.setInterval(() => { void sync(); }, 10_000);
+    void syncAttemptProgress();
+    const id = window.setInterval(() => { void syncAttemptProgress(); }, 10_000);
     return () => window.clearInterval(id);
   }, [isTestActive, currentTest, student, activeAttemptId]);
 
@@ -558,6 +585,7 @@ export const StudentDashboard = () => {
       const events = [...proctorEventsRef.current, { type, at: new Date().toISOString() }];
       proctorEventsRef.current = events;
       setProctorEvents(events);
+      void syncAttemptProgress();
       const total = counts.tab + counts.fullscreen;
       setProctorWarning({ type, count: total });
       if (total >= (currentTest.proctoringWarningLimit || 3)) {
@@ -1039,7 +1067,25 @@ export const StudentDashboard = () => {
   const handleAnswerSelect = (answerIndex: number) => {
     const newAnswers = [...selectedAnswers];
     newAnswers[currentQuestionIndex] = answerIndex;
+    selectedAnswersRef.current = newAnswers;
     setSelectedAnswers(newAnswers);
+    void syncAttemptProgress();
+  };
+
+  const selectAnswerAtQuestion = (questionIndex: number, answerIndex: number) => {
+    const newAnswers = [...selectedAnswers];
+    newAnswers[questionIndex] = answerIndex;
+    selectedAnswersRef.current = newAnswers;
+    currentQuestionIndexRef.current = questionIndex;
+    setCurrentQuestionIndex(questionIndex);
+    setSelectedAnswers(newAnswers);
+    void syncAttemptProgress();
+  };
+
+  const goToQuestion = (questionIndex: number) => {
+    currentQuestionIndexRef.current = questionIndex;
+    setCurrentQuestionIndex(questionIndex);
+    void syncAttemptProgress();
   };
 
   const toggleQuestionMark = () => {
@@ -1050,13 +1096,19 @@ export const StudentDashboard = () => {
 
   const handleNextQuestion = () => {
     if (currentTest && currentQuestionIndex < currentTest.questions.length - 1) {
-      setCurrentQuestionIndex(currentQuestionIndex + 1);
+      const nextIndex = currentQuestionIndex + 1;
+      currentQuestionIndexRef.current = nextIndex;
+      setCurrentQuestionIndex(nextIndex);
+      void syncAttemptProgress();
     }
   };
 
   const handlePreviousQuestion = () => {
     if (currentQuestionIndex > 0) {
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
+      const previousIndex = currentQuestionIndex - 1;
+      currentQuestionIndexRef.current = previousIndex;
+      setCurrentQuestionIndex(previousIndex);
+      void syncAttemptProgress();
     }
   };
 
@@ -1534,7 +1586,7 @@ export const StudentDashboard = () => {
                       </Button>
                     ) : (
                       <Button onClick={handleNextQuestion} disabled={isSubmitting}>
-                        Next
+                        {isAnswered(selectedAnswers[currentQuestionIndex]) ? "Next" : "Skip"}
                       </Button>
                     )}
                   </div>
@@ -1550,10 +1602,10 @@ export const StudentDashboard = () => {
                 {omrMode ? <div className="max-h-[65vh] space-y-2 overflow-auto pr-1">
                   {questionOrder.map((originalIndex, displayIndex) => (
                     <div key={displayIndex} className="flex items-center gap-2 rounded-md border p-2">
-                      <Button size="sm" variant="ghost" className="h-8 w-8 shrink-0 p-0" onClick={() => setCurrentQuestionIndex(displayIndex)} aria-label={`Go to question ${displayIndex + 1}`}>{displayIndex + 1}</Button>
+                          <Button size="sm" variant="ghost" className="h-8 w-8 shrink-0 p-0" onClick={() => goToQuestion(displayIndex)} aria-label={`Go to question ${displayIndex + 1}`}>{displayIndex + 1}</Button>
                       <div className="flex flex-1 justify-around">
                         {(optionOrder[displayIndex] || currentTest.questions[originalIndex].options.map((_, index) => index)).map((originalOption, displayedOption) => (
-                          <button key={displayedOption} type="button" aria-label={`Question ${displayIndex + 1}, option ${String.fromCharCode(65 + displayedOption)}`} onClick={() => { setCurrentQuestionIndex(displayIndex); const next = [...selectedAnswers]; next[displayIndex] = displayedOption; setSelectedAnswers(next); }} className={`h-8 w-8 rounded-full border text-xs font-semibold ${selectedAnswers[displayIndex] === displayedOption ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{String.fromCharCode(65 + displayedOption)}</button>
+                          <button key={displayedOption} type="button" aria-label={`Question ${displayIndex + 1}, option ${String.fromCharCode(65 + displayedOption)}`} onClick={() => selectAnswerAtQuestion(displayIndex, displayedOption)} className={`h-8 w-8 rounded-full border text-xs font-semibold ${selectedAnswers[displayIndex] === displayedOption ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}>{String.fromCharCode(65 + displayedOption)}</button>
                         ))}
                       </div>
                       <span className="text-[10px] text-muted-foreground">{currentTest.questions[originalIndex].options.length} choices</span>
@@ -1570,7 +1622,7 @@ export const StudentDashboard = () => {
                         size="sm"
                         variant="outline"
                         title={`Question ${index + 1}${marked ? ' — marked for review' : ''}${answered ? ' — answered' : ' — not answered'}`}
-                        onClick={() => setCurrentQuestionIndex(index)}
+                        onClick={() => goToQuestion(index)}
                         disabled={isSubmitting}
                         className={`relative h-10 p-0 font-semibold ${
                           current ? 'border-primary ring-2 ring-primary/30' : marked ? 'border-warning bg-warning/15 text-warning-foreground' : answered ? 'border-success bg-success text-success-foreground hover:bg-success/90' : 'bg-muted/30'

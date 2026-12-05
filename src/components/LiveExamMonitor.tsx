@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Clock3, Radio, ShieldAlert, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -50,6 +50,9 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
   const [confirmAttempt, setConfirmAttempt] = useState<AttemptRow | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeSessionCounts, setActiveSessionCounts] = useState<Record<string, number>>({});
+  const [monitorError, setMonitorError] = useState<string | null>(null);
+  const [warningSendingId, setWarningSendingId] = useState<string | null>(null);
+  const lastLoadErrorToastRef = useRef("");
   const [, setClock] = useState(0);
 
   const classIdForTest = useCallback((test: Test) => {
@@ -83,11 +86,17 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       supabase.from("test_attempts").select("*, students(name,email)").eq("test_id", testId).eq("status", "completed").gte("completed_at", recentSince).order("completed_at", { ascending: false }),
     ]);
     if (activeResult.error || recentResult.error) {
-      console.error("Live exam monitor load failed:", activeResult.error || recentResult.error);
-      toast.error("Could not load live attempts. Check the monitor migration and teacher access policies.");
+      const failure = activeResult.error || recentResult.error;
+      const message = `${failure.code ? `${failure.code}: ` : ""}${failure.message}`;
+      console.error("Live exam monitor load failed:", failure);
+      setMonitorError(message);
+      if (lastLoadErrorToastRef.current !== message) toast.error(`Live monitor could not load attempts: ${message}`);
+      lastLoadErrorToastRef.current = message;
       setLoading(false);
       return;
     }
+    setMonitorError(null);
+    lastLoadErrorToastRef.current = "";
     const merged = [...(activeResult.data || []), ...(recentResult.data || [])] as unknown as AttemptRow[];
     setAttempts(merged.sort((a, b) => new Date(b.last_seen_at || b.updated_at || b.completed_at).getTime() - new Date(a.last_seen_at || a.updated_at || a.completed_at).getTime()));
     setLoading(false);
@@ -161,11 +170,15 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       message: "Teacher Warning: Please stay in full-screen mode and keep your eyes on your test.",
       at: new Date().toISOString(),
     };
+    setWarningSendingId(row.id);
     const { data, error } = await supabase.from("test_attempts").update({ teacher_warning: warning } as any)
       .eq("id", row.id).eq("status", "in_progress").select("id").maybeSingle();
     if (error || !data) {
       console.error("Could not save teacher warning:", error);
-      toast.error("Warning could not be saved. Check that the latest Live Monitor migration is applied.");
+      toast.error(error
+        ? `Warning could not be saved: ${error.code ? `${error.code}: ` : ""}${error.message}`
+        : "Warning was not saved because this attempt is no longer active. Refresh the monitor.");
+      setWarningSendingId(null);
       return;
     }
 
@@ -193,6 +206,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
       await supabase.removeChannel(channel);
     }
     if (deliveredLive) toast.success(`Warning shown to ${row.students?.name || "student"}.`);
+    setWarningSendingId(null);
   };
 
   return (
@@ -216,6 +230,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
         </Select>
       </div>
 
+      {monitorError && <Card className="border-destructive/50"><CardContent className="py-3 text-sm text-destructive">Monitor data could not be refreshed: {monitorError}</CardContent></Card>}
       {!testId ? <Card><CardContent className="py-10 text-center text-muted-foreground">Create a test to use the live monitor.</CardContent></Card> : loading && attempts.length === 0 ? <Card><CardContent className="py-10 text-center text-muted-foreground">Loading attempts…</CardContent></Card> : attempts.length === 0 ? <Card><CardHeader><CardTitle className="text-base">No recent attempts</CardTitle><CardDescription>Active exams and submissions from the last 15 minutes will appear here.</CardDescription></CardHeader></Card> : (
         <div className="grid gap-4 xl:grid-cols-2">
           {attempts.map((row) => {
@@ -245,7 +260,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
                   {duplicateSessions > 1 && <Badge variant="destructive">Multiple active sessions on this student ID ({duplicateSessions})</Badge>}
                   {(row.session_conflict_count || 0) > 0 && <Badge variant="destructive">Blocked additional logins: {row.session_conflict_count}</Badge>}
                   {events.length > 0 && <details className="rounded-md border px-3 py-2 text-sm"><summary className="cursor-pointer font-medium">Recent integrity events ({events.length})</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{events.slice(-12).reverse().map((event, index) => <li key={`${event.at}-${index}`}>{event.type.replace(/_/g, " ")} · {new Date(event.at).toLocaleString()}</li>)}</ul></details>}
-                  {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)}>Send Warning</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}
+                  {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)} disabled={warningSendingId === row.id}>{warningSendingId === row.id ? "Sending…" : "Send Warning"}</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}
                 </CardContent>
               </Card>
             );
