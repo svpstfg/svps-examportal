@@ -766,6 +766,7 @@ export type Database = {
           time_spent: number
           updated_at: string
           current_question_index: number
+          exam_session_id: string | null
         }
         Insert: {
           answers: number[]
@@ -786,6 +787,7 @@ export type Database = {
           time_spent: number
           updated_at?: string
           current_question_index?: number
+          exam_session_id?: string | null
         }
         Update: {
           answers?: number[]
@@ -806,6 +808,7 @@ export type Database = {
           time_spent?: number
           updated_at?: string
           current_question_index?: number
+          exam_session_id?: string | null
         }
         Relationships: [
           {
