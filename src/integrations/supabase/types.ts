@@ -767,6 +767,10 @@ export type Database = {
           updated_at: string
           current_question_index: number
           exam_session_id: string | null
+          teacher_warning: Json | null
+          last_seen_at: string
+          session_conflict_count: number
+          session_conflict_events: Json
         }
         Insert: {
           answers: number[]
@@ -788,6 +792,10 @@ export type Database = {
           updated_at?: string
           current_question_index?: number
           exam_session_id?: string | null
+          teacher_warning?: Json | null
+          last_seen_at?: string
+          session_conflict_count?: number
+          session_conflict_events?: Json
         }
         Update: {
           answers?: number[]
@@ -809,6 +817,10 @@ export type Database = {
           updated_at?: string
           current_question_index?: number
           exam_session_id?: string | null
+          teacher_warning?: Json | null
+          last_seen_at?: string
+          session_conflict_count?: number
+          session_conflict_events?: Json
         }
         Relationships: [
           {
