@@ -49,10 +49,10 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
   const [loading, setLoading] = useState(false);
   const [confirmAttempt, setConfirmAttempt] = useState<AttemptRow | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [activeSessionCounts, setActiveSessionCounts] = useState<Record<string, number>>({});
   const [monitorError, setMonitorError] = useState<string | null>(null);
   const [warningSendingId, setWarningSendingId] = useState<string | null>(null);
   const lastLoadErrorToastRef = useRef("");
+  const loadRequestIdRef = useRef(0);
   const [, setClock] = useState(0);
 
   const classIdForTest = useCallback((test: Test) => {
@@ -79,14 +79,16 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
 
   const loadAttempts = useCallback(async () => {
     if (!testId) { setAttempts([]); return; }
+    const requestId = ++loadRequestIdRef.current;
     setLoading(true);
     const recentSince = new Date(Date.now() - 15 * 60_000).toISOString();
-    const [activeResult, recentResult] = await Promise.all([
-      supabase.from("test_attempts").select("*, students(name,email)").eq("test_id", testId).eq("status", "in_progress").order("updated_at", { ascending: false }),
-      supabase.from("test_attempts").select("*, students(name,email)").eq("test_id", testId).eq("status", "completed").gte("completed_at", recentSince).order("completed_at", { ascending: false }),
-    ]);
-    if (activeResult.error || recentResult.error) {
-      const failure = activeResult.error || recentResult.error;
+    const activeResult = await supabase.from("test_attempts")
+      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
+      .eq("test_id", testId).eq("status", "in_progress").order("last_seen_at", { ascending: false }).limit(250)
+      .abortSignal(AbortSignal.timeout(12_000));
+    if (requestId !== loadRequestIdRef.current) return;
+    if (activeResult.error) {
+      const failure = activeResult.error;
       const message = `${failure.code ? `${failure.code}: ` : ""}${failure.message}`;
       console.error("Live exam monitor load failed:", failure);
       setMonitorError(message);
@@ -97,38 +99,38 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
     }
     setMonitorError(null);
     lastLoadErrorToastRef.current = "";
-    const merged = [...(activeResult.data || []), ...(recentResult.data || [])] as unknown as AttemptRow[];
-    setAttempts(merged.sort((a, b) => new Date(b.last_seen_at || b.updated_at || b.completed_at).getTime() - new Date(a.last_seen_at || a.updated_at || a.completed_at).getTime()));
+    const activeRows = (activeResult.data || []) as unknown as AttemptRow[];
+    setAttempts((current) => [...activeRows, ...current.filter((row) => row.status === "completed")]
+      .sort((a, b) => new Date(b.last_seen_at || b.updated_at || b.completed_at).getTime() - new Date(a.last_seen_at || a.updated_at || a.completed_at).getTime()));
     setLoading(false);
+
+    // Active students are rendered as soon as their small query returns. Recent
+    // submissions are supplementary and must not hold the live monitor spinner.
+    const recentResult = await supabase.from("test_attempts")
+      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
+      .eq("test_id", testId).eq("status", "completed").gte("completed_at", recentSince)
+      .order("completed_at", { ascending: false }).limit(100).abortSignal(AbortSignal.timeout(12_000));
+    if (requestId !== loadRequestIdRef.current) return;
+    if (recentResult.error) {
+      console.warn("Could not load recent submissions:", recentResult.error);
+      return;
+    }
+    const recentRows = (recentResult.data || []) as unknown as AttemptRow[];
+    setAttempts((current) => {
+      const active = current.filter((row) => row.status === "in_progress");
+      const byId = new Map([...recentRows, ...current.filter((row) => row.status === "completed")].map((row) => [row.id, row]));
+      return [...active, ...byId.values()].sort((a, b) => new Date(b.last_seen_at || b.updated_at || b.completed_at).getTime() - new Date(a.last_seen_at || a.updated_at || a.completed_at).getTime());
+    });
   }, [testId]);
 
   useEffect(() => { void loadAttempts(); }, [loadAttempts]);
-
-  useEffect(() => {
-    const testIds = visibleTests.map((test) => test.id);
-    if (!testIds.length) { setActiveSessionCounts({}); return; }
-    let cancelled = false;
-    const loadSessionCounts = async () => {
-      const { data, error } = await supabase.from("test_attempts").select("student_id").in("test_id", testIds).eq("status", "in_progress");
-      if (error) { console.warn("Could not check duplicate active sessions:", error); return; }
-      const counts: Record<string, number> = {};
-      (data || []).forEach((row) => { counts[row.student_id] = (counts[row.student_id] || 0) + 1; });
-      if (!cancelled) setActiveSessionCounts(counts);
-    };
-    void loadSessionCounts();
-    const channel = supabase.channel("live-exam-session-counts")
-      .on("postgres_changes", { event: "*", schema: "public", table: "test_attempts" }, () => { void loadSessionCounts(); })
-      .subscribe();
-    const interval = window.setInterval(() => { void loadSessionCounts(); }, 12_000);
-    return () => { cancelled = true; window.clearInterval(interval); void supabase.removeChannel(channel); };
-  }, [visibleTests]);
 
   useEffect(() => {
     if (!testId) return;
     const channel = supabase.channel("live-exam-monitor")
       .on("postgres_changes", { event: "*", schema: "public", table: "test_attempts", filter: `test_id=eq.${testId}` }, () => { void loadAttempts(); })
       .subscribe();
-    const interval = window.setInterval(() => { void loadAttempts(); }, 8_000);
+    const interval = window.setInterval(() => { void loadAttempts(); }, 15_000);
     return () => { window.clearInterval(interval); void supabase.removeChannel(channel); };
   }, [testId, loadAttempts]);
 
@@ -240,13 +242,12 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
             const staleSeconds = (Date.now() - new Date(row.last_seen_at || row.updated_at || row.completed_at).getTime()) / 1000;
             const connection = row.status === "completed" ? "Submitted" : staleSeconds <= 25 ? "Active" : staleSeconds <= 60 ? "Idle / Offline" : "Offline";
             const violations = (row.tab_switch_count || 0) + (row.fullscreen_exit_count || 0);
-            const duplicateSessions = activeSessionCounts[row.student_id] || 0;
             const studentName = row.students?.name || row.students?.email || `Student ${row.student_id.slice(0, 8)}`;
             const events = Array.isArray(row.proctoring?.events) ? row.proctoring.events as { type: string; at: string }[] : [];
             const tabSwitches = Math.max(row.tab_switch_count || 0, events.filter((event) => event.type === "tab_switch").length);
             const fullscreenExits = Math.max(row.fullscreen_exit_count || 0, events.filter((event) => event.type === "fullscreen_exit").length);
             return (
-              <Card key={row.id} className={duplicateSessions > 1 ? "border-destructive/60 bg-destructive/[0.035]" : violations ? "border-amber-500/50 bg-amber-500/[0.035]" : ""}>
+              <Card key={row.id} className={(row.session_conflict_count || 0) > 0 ? "border-destructive/60 bg-destructive/[0.035]" : violations ? "border-amber-500/50 bg-amber-500/[0.035]" : ""}>
                 <CardHeader className="space-y-3 pb-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-center gap-2"><UserRound className="h-4 w-4 text-muted-foreground" /><div><CardTitle className="text-base">{studentName}</CardTitle><CardDescription>{row.students?.email || `ID ${row.student_id.slice(0, 8)}`}</CardDescription></div></div>
@@ -257,7 +258,6 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="flex flex-wrap gap-2"><Badge variant={tabSwitches ? "destructive" : "outline"} className="gap-1"><ShieldAlert className="h-3 w-3" />Tab Switches: {tabSwitches}</Badge><Badge variant={fullscreenExits ? "destructive" : "outline"} className="gap-1"><AlertTriangle className="h-3 w-3" />Full-Screen Exits: {fullscreenExits}</Badge></div>
-                  {duplicateSessions > 1 && <Badge variant="destructive">Multiple active sessions on this student ID ({duplicateSessions})</Badge>}
                   {(row.session_conflict_count || 0) > 0 && <Badge variant="destructive">Blocked additional logins: {row.session_conflict_count}</Badge>}
                   {events.length > 0 && <details className="rounded-md border px-3 py-2 text-sm"><summary className="cursor-pointer font-medium">Recent integrity events ({events.length})</summary><ul className="mt-2 space-y-1 text-xs text-muted-foreground">{events.slice(-12).reverse().map((event, index) => <li key={`${event.at}-${index}`}>{event.type.replace(/_/g, " ")} · {new Date(event.at).toLocaleString()}</li>)}</ul></details>}
                   {row.status === "in_progress" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" variant="outline" onClick={() => void sendWarning(row)} disabled={warningSendingId === row.id}>{warningSendingId === row.id ? "Sending…" : "Send Warning"}</Button><Button size="sm" variant="destructive" onClick={() => setConfirmAttempt(row)} disabled={processingId === row.id}>Force Submit</Button></div>}

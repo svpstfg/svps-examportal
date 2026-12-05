@@ -140,10 +140,10 @@ export const TeacherDashboard = () => {
       try {
         // Parallel fetch — ~4x faster than sequential
         const [classesRes, coursesRes, chaptersRes, testsRes] = await Promise.all([
-          supabase.from('classes').select('*').order('created_at', { ascending: false }),
-          supabase.from('courses').select('*').order('created_at', { ascending: false }),
-          supabase.from('chapters').select('*').order('created_at', { ascending: false }),
-          supabase.from('tests').select('*').order('created_at', { ascending: false }),
+          supabase.from('classes').select('id,name,description,teacher_id,created_at,student_count,invite_code').order('created_at', { ascending: false }),
+          supabase.from('courses').select('id,name,description,class_id,created_at').order('created_at', { ascending: false }),
+          supabase.from('chapters').select('id,name,description,course_id').order('created_at', { ascending: false }),
+          supabase.from('tests').select('id,title,duration,chapter_id,questions,created_at,scheduled_date,scheduled_time,is_scheduled,is_pro,is_visible,is_locked,close_after_schedule,single_attempt,negative_marking,shuffle_questions,shuffle_options,enable_proctoring,proctoring_warning_limit').order('created_at', { ascending: false }),
         ]);
 
         if (classesRes.error) throw classesRes.error;
@@ -213,7 +213,10 @@ export const TeacherDashboard = () => {
         setTests(transformedTests);
       } catch (error) {
         console.error('Error loading data:', error);
-        toast.error('Failed to load data');
+        const message = error instanceof Error ? error.message : String((error as { message?: unknown })?.message || 'Unknown database error');
+        toast.error(/statement timeout|57014/i.test(message)
+          ? 'Dashboard data query timed out. Apply the teacher dashboard RLS performance migration in Supabase.'
+          : `Failed to load dashboard data: ${message}`);
       } finally {
         setLoading(false);
       }
