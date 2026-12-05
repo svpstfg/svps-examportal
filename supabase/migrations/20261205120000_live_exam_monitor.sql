@@ -1,7 +1,8 @@
 -- Live exam monitor support. Idempotent for SQL Editor/manual application.
 ALTER TABLE public.test_attempts
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
-  ADD COLUMN IF NOT EXISTS current_question_index integer NOT NULL DEFAULT 0;
+  ADD COLUMN IF NOT EXISTS current_question_index integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS exam_session_id text;
 
 DROP TRIGGER IF EXISTS update_test_attempts_updated_at ON public.test_attempts;
 CREATE TRIGGER update_test_attempts_updated_at
@@ -10,6 +11,22 @@ CREATE TRIGGER update_test_attempts_updated_at
 
 CREATE INDEX IF NOT EXISTS test_attempts_live_by_test_idx
   ON public.test_attempts (test_id, status, updated_at DESC);
+
+-- Keep the newest existing live attempt for each student and retire older
+-- duplicate rows before enforcing one in-progress exam per student identity.
+WITH ranked_live_attempts AS (
+  SELECT id, row_number() OVER (PARTITION BY student_id ORDER BY updated_at DESC, created_at DESC, id) AS position
+  FROM public.test_attempts
+  WHERE status = 'in_progress'
+)
+UPDATE public.test_attempts attempt
+SET status = 'unfinished', completed_at = now()
+FROM ranked_live_attempts ranked
+WHERE attempt.id = ranked.id AND ranked.position > 1;
+
+CREATE UNIQUE INDEX IF NOT EXISTS test_attempts_one_live_session_per_student_idx
+  ON public.test_attempts (student_id)
+  WHERE status = 'in_progress';
 
 GRANT SELECT, UPDATE ON public.test_attempts TO authenticated;
 
