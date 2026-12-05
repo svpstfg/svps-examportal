@@ -45,3 +45,12 @@ export const mapDisplayedValuesToOriginal = <T,>(values: T[], questionOrder: num
   questionOrder.forEach((originalIndex, displayIndex) => { original[originalIndex] = values[displayIndex]; });
   return original;
 };
+
+export const mapOriginalAnswersToDisplayed = (
+  answers: number[],
+  questionOrder: number[],
+  optionOrder: number[][],
+) => questionOrder.map((originalQuestionIndex, displayQuestionIndex) => {
+  const originalOptionIndex = answers[originalQuestionIndex] ?? -1;
+  return originalOptionIndex < 0 ? -1 : (optionOrder[displayQuestionIndex]?.indexOf(originalOptionIndex) ?? -1);
+});
