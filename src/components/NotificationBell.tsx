@@ -10,6 +10,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { format } from "date-fns";
 import { toast } from "sonner";
+import { openPrivateStorageFile } from "@/lib/privateStorage";
 
 interface Notice {
   id: string;
@@ -166,9 +167,12 @@ export const NotificationBell = () => {
     notices.filter(n => !readIds.has(n.id)).length +
     upgradeNotices.filter(u => !readIds.has(u.id)).length;
 
-  const getAttachmentUrl = (path: string) => {
-    const { data } = supabase.storage.from('notice-attachments').getPublicUrl(path);
-    return data.publicUrl;
+  const openAttachment = async (path: string) => {
+    try {
+      await openPrivateStorageFile("notice-attachments", path);
+    } catch {
+      toast.error("Could not open this attachment.");
+    }
   };
 
   const getFileIcon = (type: string | null) => {
@@ -248,7 +252,10 @@ export const NotificationBell = () => {
                         </a>
                       )}
                       {notice.attachment_path && notice.attachment_name && (
-                        <a href={getAttachmentUrl(notice.attachment_path)} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline flex items-center gap-1">
+                        <a href="#" onClick={(event) => {
+                          event.preventDefault();
+                          void openAttachment(notice.attachment_path ?? "");
+                        }} className="text-xs text-primary hover:underline flex items-center gap-1">
                           {getFileIcon(notice.attachment_type)} {notice.attachment_name}
                         </a>
                       )}

@@ -1,7 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ArrowLeft, Download, CheckCircle, AlertCircle, Clock, Trophy, Target, Loader2, Sparkles } from "lucide-react";
@@ -31,6 +30,22 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
   const [aiReport, setAiReport] = useState<string>("");
   const [aiLoading, setAiLoading] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    const loadSavedReport = async () => {
+      setAiReport("");
+      const { data, error } = await supabase
+        .from("student_analyses")
+        .select("report")
+        .eq("test_id", test.id)
+        .eq("student_id", attempt.studentId)
+        .maybeSingle();
+      if (active && !error && data?.report) setAiReport(data.report);
+    };
+    loadSavedReport();
+    return () => { active = false; };
+  }, [attempt.studentId, test.id]);
+
   const correctCount = attempt.answers.reduce((total, answer, index) => {
     return total + (answer === test.questions[index]?.correctAnswer ? 1 : 0);
   }, 0);
@@ -56,6 +71,21 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
   const plannedTimePerQuestion = test.questions.length ? Math.round((test.duration * 60) / test.questions.length) : 0;
   const confidence = accuracy >= 75 && attemptRate >= 80 ? "High" : accuracy >= 50 || attemptRate >= 70 ? "Growing" : "Build with practice";
   const timeManagement = avgTime <= plannedTimePerQuestion ? "On pace" : avgTime <= plannedTimePerQuestion * 1.2 ? "Needs pacing" : "Needs time practice";
+  const speedScore = avgTime ? Math.max(0, Math.min(100, Math.round(((150 - avgTime) / 120) * 100))) : 0;
+  const quickCorrectRate = correctCount ? Math.round((fastCorrectQuestionNumbers.length / correctCount) * 100) : 0;
+  // One exam does not provide a score trend; the same 70 starting consistency
+  // used by Talent Search is shown transparently as a provisional baseline.
+  const currentExamTalentScore = Math.round(
+    accuracy * 0.35 + attemptRate * 0.15 + speedScore * 0.15 + 70 * 0.15 + quickCorrectRate * 0.1,
+  );
+  const talentScoreRows = [
+    ["Accuracy", accuracy, 35],
+    ["Attempt rate", attemptRate, 15],
+    ["Solving speed", speedScore, 15],
+    ["Consistency baseline", 70, 15],
+    ["Improvement trend", 0, 10],
+    ["Quick, correct answers", quickCorrectRate, 10],
+  ];
   const performanceRows = [
     ["Stronger response areas", fastCorrectQuestionNumbers.length ? `Quick, correct: Q${fastCorrectQuestionNumbers.slice(0, 5).join(", Q")}` : correctCount ? `${correctCount} correct answer${correctCount === 1 ? "" : "s"}` : "Keep building core concepts"],
     ["Weaker response areas", wrongQuestionNumbers.length ? `Review Q${wrongQuestionNumbers.slice(0, 5).join(", Q")}` : "No incorrect or skipped answers"],
@@ -64,6 +94,30 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
     ["Answer confidence", `${confidence} (${attemptRate}% attempted)`],
     ["Time management", `${timeManagement} — ${formatTime(avgTime)} per attempt; target ${formatTime(plannedTimePerQuestion)}`],
   ];
+  const mediaPlayRows = test.questions.flatMap((question, index) => {
+    const videoPlays = (attempt.mediaPlayCounts?.video || []).reduce((total, slot) => total + (slot?.[index] || 0), 0);
+    const audioPlays = (attempt.mediaPlayCounts?.audio || []).reduce((total, slot) => total + (slot?.[index] || 0), 0);
+    return [
+      ...(question.videoUrl ? [{ questionNumber: index + 1, kind: "Video", plays: videoPlays }] : []),
+      ...(question.audioUrl ? [{ questionNumber: index + 1, kind: "Audio", plays: audioPlays }] : []),
+    ];
+  });
+  const lessonPlanRows = Object.entries(test.questions.reduce<Record<string, { total: number; correct: number; time: number }>>((groups, question, index) => {
+    const category = question.lessonPlanCategory?.trim();
+    if (!category) return groups;
+    const group = groups[category] || { total: 0, correct: 0, time: 0 };
+    group.total += 1;
+    group.time += questionTimes[index] || 0;
+    if (isAnswerCorrect(attempt.answers[index], question.correctAnswer)) group.correct += 1;
+    groups[category] = group;
+    return groups;
+  }, {})).map(([category, group]) => ({
+    category,
+    questions: group.total,
+    correct: group.correct,
+    accuracy: Math.round((group.correct / group.total) * 100),
+    avgTime: Math.round(group.time / group.total),
+  }));
 
   const handleDownloadPDF = async () => {
     const content = printRef.current;
@@ -160,9 +214,9 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
         </Button>
         <div className="flex items-center gap-2">
           {aiReportEnabled && (
-            <Button variant="secondary" onClick={runAiAnalysis} disabled={aiLoading}>
+            <Button variant="secondary" onClick={runAiAnalysis} disabled={aiLoading || !!aiReport}>
               {aiLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
-              {aiLoading ? "Analysing..." : "AI Report"}
+              {aiLoading ? "Analysing..." : aiReport ? "Report Saved" : "AI Report"}
             </Button>
           )}
           <Button variant="outline" onClick={() => window.print()}>
@@ -175,40 +229,45 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
         </div>
       </div>
 
-      {/* On-screen AI report (also captured into the PDF) */}
-      {aiReport && (
-        <div className="mb-6 rounded-lg border border-primary/30 bg-primary/5 p-4">
-          <div className="flex items-center gap-2 mb-2">
-            <Sparkles className="h-4 w-4 text-primary" />
-            <h3 className="font-semibold text-sm">AI Performance Report</h3>
-          </div>
-          <div className="mb-4 overflow-x-auto rounded-md border bg-background">
-            <Table className="text-xs">
-              <TableHeader><TableRow><TableHead>Performance area</TableHead><TableHead>Result</TableHead></TableRow></TableHeader>
-              <TableBody>{performanceRows.map(([area, result]) => <TableRow key={area}><TableCell className="font-medium">{area}</TableCell><TableCell>{result}</TableCell></TableRow>)}</TableBody>
-            </Table>
-          </div>
-          <div className="text-sm space-y-1 text-foreground">
-            {aiReport.split("\n").map((line, idx) => {
-              const t = line.trim();
-              if (!t) return <div key={idx} className="h-1" />;
-              if (t.startsWith("## ")) return <h4 key={idx} className="font-semibold mt-2">{t.replace(/^##\s*/, "")}</h4>;
-              if (t.startsWith("# ")) return <h3 key={idx} className="font-bold text-base mt-2">{t.replace(/^#\s*/, "")}</h3>;
-              if (t.startsWith("- ") || t.startsWith("* ")) return <li key={idx} className="ml-4 list-disc">{t.replace(/^[-*]\s*/, "")}</li>;
-              return <p key={idx}>{t}</p>;
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Printable exam paper layout */}
       <div ref={printRef} className="bg-white text-black">
+        <div className="border-2 border-black border-b-0 p-4">
+          <h3 className="font-bold text-sm uppercase tracking-wide mb-2">Performance Report</h3>
+          <p className="mb-3 text-[10px] text-gray-700">This report uses only this exam’s recorded answers and question times. It does not change your marks.</p>
+          <table className="w-full border-collapse text-[10px] mb-3">
+            <thead><tr><th className="border border-black p-1 text-left">Performance area</th><th className="border border-black p-1 text-left">Result</th></tr></thead>
+            <tbody>{performanceRows.map(([area, result]) => <tr key={area}><td className="border border-black p-1 font-semibold">{area}</td><td className="border border-black p-1">{result}</td></tr>)}</tbody>
+          </table>
+          {mediaPlayRows.length > 0 && <div className="mt-3"><h4 className="mb-1 font-bold text-[11px] uppercase tracking-wide">Question media plays</h4><table className="w-full border-collapse text-[10px]"><thead><tr><th className="border border-black p-1 text-left">Question</th><th className="border border-black p-1 text-left">Media</th><th className="border border-black p-1 text-right">Play count</th></tr></thead><tbody>{mediaPlayRows.map((row) => <tr key={`${row.questionNumber}-${row.kind}`}><td className="border border-black p-1">Q{row.questionNumber}</td><td className="border border-black p-1">{row.kind}</td><td className="border border-black p-1 text-right">{row.plays}</td></tr>)}</tbody></table></div>}
+          <div className="grid grid-cols-1 gap-1 text-[10px] leading-snug sm:grid-cols-2">
+            <p><strong>Accuracy:</strong> correct answers ÷ attempted answers.</p>
+            <p><strong>Fast thinking:</strong> a correct answer completed in 45 seconds or less.</p>
+            <p><strong>Answer confidence:</strong> an exam indicator based on accuracy and questions attempted—not a measure of personality or IQ.</p>
+            <p><strong>Time management:</strong> average time per attempted question compared with the planned time per question.</p>
+          </div>
+          {lessonPlanRows.length > 0 && (
+            <div className="mt-4">
+              <h4 className="mb-2 font-bold text-[11px] uppercase tracking-wide">Lesson-plan Performance</h4>
+              <table className="w-full border-collapse text-[10px]">
+                <thead><tr><th className="border border-black p-1 text-left">Category</th><th className="border border-black p-1 text-right">Questions</th><th className="border border-black p-1 text-right">Correct</th><th className="border border-black p-1 text-right">Accuracy</th><th className="border border-black p-1 text-right">Avg. time</th></tr></thead>
+                <tbody>{lessonPlanRows.map((row) => <tr key={row.category}><td className="border border-black p-1 font-semibold">{row.category}</td><td className="border border-black p-1 text-right">{row.questions}</td><td className="border border-black p-1 text-right">{row.correct}</td><td className="border border-black p-1 text-right">{row.accuracy}%</td><td className="border border-black p-1 text-right">{formatTime(row.avgTime)}</td></tr>)}</tbody>
+              </table>
+            </div>
+          )}
+          <div className="mt-4">
+            <h4 className="mb-2 font-bold text-[11px] uppercase tracking-wide">Talent Score Calculation: {currentExamTalentScore}</h4>
+            <table className="w-full border-collapse text-[10px]">
+              <thead><tr><th className="border border-black p-1 text-left">Factor</th><th className="border border-black p-1 text-left">Score × weight</th><th className="border border-black p-1 text-right">Contribution</th></tr></thead>
+              <tbody>{talentScoreRows.map(([factor, value, weight]) => <tr key={String(factor)}><td className="border border-black p-1 font-semibold">{factor}</td><td className="border border-black p-1">{value} × {weight}%</td><td className="border border-black p-1 text-right">{(Number(value) * Number(weight) / 100).toFixed(1)}</td></tr>)}</tbody>
+            </table>
+            <p className="mt-2 text-[10px] text-gray-700">Formula: Accuracy × 35% + Attempt rate × 15% + Speed × 15% + Consistency × 15% + positive trend × 10% + quick-correct rate × 10%. This single-exam score is provisional: trend is 0 and consistency starts at 70 until more exams are completed. The multi-exam Talent Search score may differ.</p>
+          </div>
+        </div>
         {aiReport && (
-          <div className="border-2 border-black border-b-0 p-4">
-            <h3 className="font-bold text-sm uppercase tracking-wide mb-2">AI Performance Report</h3>
+          <div className="border-x-2 border-b-2 border-black p-4">
+            <h3 className="font-bold text-sm uppercase tracking-wide mb-2">AI Guidance</h3>
             <table className="w-full border-collapse text-[10px] mb-3">
-              <thead><tr><th className="border border-black p-1 text-left">Performance area</th><th className="border border-black p-1 text-left">Result</th></tr></thead>
-              <tbody>{performanceRows.map(([area, result]) => <tr key={area}><td className="border border-black p-1 font-semibold">{area}</td><td className="border border-black p-1">{result}</td></tr>)}</tbody>
+              <tbody><tr><td className="border border-black p-1 text-gray-700">Suggestions are generated from the factual performance report above. They are guidance for study, not a change to marks.</td></tr></tbody>
             </table>
             <div className="text-[11px] leading-snug space-y-1 text-black">
               {aiReport.split("\n").map((line, idx) => {
@@ -293,6 +352,8 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
                 {question.questionImage && (
                   <img src={question.questionImage} alt="Question" className="max-h-24 rounded mb-2 ml-7" />
                 )}
+
+                {(question.videoUrl || question.audioUrl) && <div className="ml-7 my-2 rounded border bg-gray-50 p-2 text-[9px]"><strong>Media playback:</strong> {question.videoUrl ? `Video ${(attempt.mediaPlayCounts?.video || []).reduce((total, slot) => total + (slot?.[index] || 0), 0)} play(s)` : ''}{question.videoUrl && question.audioUrl ? ' · ' : ''}{question.audioUrl ? `Audio ${(attempt.mediaPlayCounts?.audio || []).reduce((total, slot) => total + (slot?.[index] || 0), 0)} play(s)` : ''}</div>}
 
                 {/* Options */}
                 <div className="ml-7 space-y-1">

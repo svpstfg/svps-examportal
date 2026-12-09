@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { Plus, BookOpen, Clock, Users, Edit, Trash2, Image, GraduationCap, FolderOpen, CalendarIcon, Eye, Copy, Crown, FileText, BarChart3, Trophy, Download, UsersRound, MessageCircle, Megaphone, FileQuestion, Sparkles, LayoutDashboard, Share2, Lock, FileJson, Library, Activity, CheckCircle2, Settings } from "lucide-react";
+import { Plus, BookOpen, Clock, Users, Edit, Trash2, Image, GraduationCap, FolderOpen, CalendarIcon, Eye, Copy, Crown, FileText, BarChart3, Trophy, Download, UsersRound, MessageCircle, Megaphone, FileQuestion, Sparkles, LayoutDashboard, Share2, Lock, FileJson, Library, Activity, CheckCircle2, Settings, Radio } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import {
@@ -65,6 +65,8 @@ import { Class, Course, Chapter, Question, Test } from "@/types";
 import { Calendar as CalendarUI } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { formatDateOnly, parseDateOnly } from "@/lib/scheduledDate";
+import { LiveExamMonitor } from "@/components/LiveExamMonitor";
 
 export const TeacherDashboard = () => {
   const { user } = useAuth();
@@ -82,7 +84,8 @@ export const TeacherDashboard = () => {
   const [pdfShowOptions, setPdfShowOptions] = useState(true);
   const [participationTest, setParticipationTest] = useState<Test | null>(null);
   const [testToDelete, setTestToDelete] = useState<Test | null>(null);
-  const [sidebarSection, setSidebarSection] = useState<null | 'pyq' | 'doubts' | 'notices' | 'leaderboard' | 'talent' | 'upgrades' | 'reexams' | 'share-signup' | 'users' | 'ai-usage' | 'question-bank' | 'attempts' | 'settings'>(null);
+  const [sidebarSection, setSidebarSection] = useState<null | 'pyq' | 'doubts' | 'notices' | 'leaderboard' | 'talent' | 'upgrades' | 'reexams' | 'share-signup' | 'users' | 'ai-usage' | 'question-bank' | 'attempts' | 'settings' | 'live-monitor'>(null);
+  const [hasLiveAttempts, setHasLiveAttempts] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'classes' | 'students' | 'courses' | 'chapters' | 'create-test' | 'tests'>('classes');
@@ -91,6 +94,24 @@ export const TeacherDashboard = () => {
   const [testFilterChapterId, setTestFilterChapterId] = useState('');
   const [newCourseClassId, setNewCourseClassId] = useState('');
   const [isCreatingTest, setIsCreatingTest] = useState(false);
+  const [visibilityUpdatingTestId, setVisibilityUpdatingTestId] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<'teacher' | 'operator' | null>(null);
+
+  useEffect(() => {
+    const testIds = tests.map((test) => test.id);
+    const refreshLiveCount = async () => {
+      if (!testIds.length) { setHasLiveAttempts(false); return; }
+      const { count, error } = await supabase.from('test_attempts').select('id', { count: 'exact', head: true }).in('test_id', testIds).eq('status', 'in_progress');
+      if (error) console.warn('Could not refresh live exam count:', error);
+      else setHasLiveAttempts((count || 0) > 0);
+    };
+    void refreshLiveCount();
+    if (!testIds.length) return;
+    const channel = supabase.channel('teacher-live-attempt-count')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'test_attempts' }, () => { void refreshLiveCount(); })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [tests]);
 
   const [newChapter, setNewChapter] = useState({ name: '', description: '', courseId: '' });
   const [newTest, setNewTest] = useState({
@@ -105,6 +126,10 @@ export const TeacherDashboard = () => {
     closeAfterSchedule: false,
     singleAttempt: false,
     negativeMarking: 0,
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    enableProctoring: false,
+    proctoringWarningLimit: 3,
   });
 
   // Load data from Supabase
@@ -115,10 +140,10 @@ export const TeacherDashboard = () => {
       try {
         // Parallel fetch — ~4x faster than sequential
         const [classesRes, coursesRes, chaptersRes, testsRes] = await Promise.all([
-          supabase.from('classes').select('*').order('created_at', { ascending: false }),
-          supabase.from('courses').select('*').order('created_at', { ascending: false }),
-          supabase.from('chapters').select('*').order('created_at', { ascending: false }),
-          supabase.from('tests').select('*').order('created_at', { ascending: false }),
+          supabase.from('classes').select('id,name,description,teacher_id,created_at,student_count,invite_code').order('created_at', { ascending: false }),
+          supabase.from('courses').select('id,name,description,class_id,created_at').order('created_at', { ascending: false }),
+          supabase.from('chapters').select('id,name,description,course_id').order('created_at', { ascending: false }),
+          supabase.from('tests').select('id,title,duration,chapter_id,questions,created_at,scheduled_date,scheduled_time,is_scheduled,is_pro,is_visible,is_locked,close_after_schedule,single_attempt,negative_marking,shuffle_questions,shuffle_options,enable_proctoring,proctoring_warning_limit').order('created_at', { ascending: false }),
         ]);
 
         if (classesRes.error) throw classesRes.error;
@@ -166,14 +191,19 @@ export const TeacherDashboard = () => {
           chapterId: t.chapter_id,
           questions: (t.questions as any as Question[]) || [],
           createdAt: new Date(t.created_at),
-          scheduledDate: t.scheduled_date ? new Date(t.scheduled_date) : undefined,
+          scheduledDate: parseDateOnly(t.scheduled_date),
           scheduledTime: t.scheduled_time || undefined,
           isScheduled: t.is_scheduled || false,
           isPro: (t as any).is_pro || false,
+          isVisible: (t as any).is_visible ?? true,
           isLocked: (t as any).is_locked || true,
           closeAfterSchedule: (t as any).close_after_schedule || false,
           singleAttempt: (t as any).single_attempt || false,
-          negativeMarking: Number((t as any).negative_marking) || 0
+          negativeMarking: Number((t as any).negative_marking) || 0,
+          shuffleQuestions: Boolean((t as any).shuffle_questions),
+          shuffleOptions: Boolean((t as any).shuffle_options),
+          enableProctoring: Boolean((t as any).enable_proctoring),
+          proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
 
         })) || [];
 
@@ -183,7 +213,10 @@ export const TeacherDashboard = () => {
         setTests(transformedTests);
       } catch (error) {
         console.error('Error loading data:', error);
-        toast.error('Failed to load data');
+        const message = error instanceof Error ? error.message : String((error as { message?: unknown })?.message || 'Unknown database error');
+        toast.error(/statement timeout|57014/i.test(message)
+          ? 'Dashboard data query timed out. Apply the teacher dashboard RLS performance migration in Supabase.'
+          : `Failed to load dashboard data: ${message}`);
       } finally {
         setLoading(false);
       }
@@ -191,6 +224,22 @@ export const TeacherDashboard = () => {
 
     loadData();
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    supabase
+      .from('user_roles')
+      .select('role')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => setUserRole(data?.role === 'operator' ? 'operator' : 'teacher'));
+  }, [user]);
+
+  useEffect(() => {
+    if (userRole === 'operator') {
+      setActiveTab((current) => current === 'classes' ? 'create-test' : current);
+    }
+  }, [userRole]);
 
   // Class management functions
   const handleClassCreate = async (newClass: Omit<Class, 'id' | 'createdAt'>) => {
@@ -433,13 +482,17 @@ export const TeacherDashboard = () => {
           duration: newTest.duration,
           chapter_id: newTest.chapterId,
           questions: newTest.questions as any,
-          scheduled_date: newTest.scheduledDate?.toISOString().split('T')[0],
+          scheduled_date: formatDateOnly(newTest.scheduledDate),
           scheduled_time: newTest.scheduledTime || null,
           is_scheduled: newTest.isScheduled,
           is_pro: newTest.isPro,
           close_after_schedule: newTest.closeAfterSchedule,
           single_attempt: newTest.singleAttempt,
-          negative_marking: newTest.negativeMarking || 0
+          negative_marking: newTest.negativeMarking || 0,
+          shuffle_questions: newTest.shuffleQuestions,
+          shuffle_options: newTest.shuffleOptions,
+          enable_proctoring: newTest.enableProctoring,
+          proctoring_warning_limit: newTest.proctoringWarningLimit,
         } as any)
         .select()
         .single();
@@ -453,13 +506,17 @@ export const TeacherDashboard = () => {
         chapterId: data.chapter_id,
         questions: (data.questions as any as Question[]) || [],
         createdAt: new Date(data.created_at),
-        scheduledDate: data.scheduled_date ? new Date(data.scheduled_date) : undefined,
+        scheduledDate: parseDateOnly(data.scheduled_date),
         scheduledTime: data.scheduled_time || undefined,
         isScheduled: data.is_scheduled || false,
         isPro: (data as any).is_pro || false,
         closeAfterSchedule: (data as any).close_after_schedule || false,
         singleAttempt: (data as any).single_attempt || false,
-        negativeMarking: Number((data as any).negative_marking) || 0
+        negativeMarking: Number((data as any).negative_marking) || 0,
+        shuffleQuestions: Boolean((data as any).shuffle_questions),
+        shuffleOptions: Boolean((data as any).shuffle_options),
+        enableProctoring: Boolean((data as any).enable_proctoring),
+        proctoringWarningLimit: Number((data as any).proctoring_warning_limit) || 3,
       };
 
       setTests(prev => [transformedTest, ...prev]);
@@ -476,6 +533,10 @@ export const TeacherDashboard = () => {
         closeAfterSchedule: false,
         singleAttempt: false,
         negativeMarking: 0,
+        shuffleQuestions: false,
+        shuffleOptions: false,
+        enableProctoring: false,
+        proctoringWarningLimit: 3,
       });
       toast.success('Test created successfully!');
     } catch (error) {
@@ -549,7 +610,7 @@ export const TeacherDashboard = () => {
       className: getClassName(course?.classId || ''),
       questions: test.questions,
       createdAt: test.createdAt?.toISOString(),
-      scheduledDate: test.scheduledDate?.toISOString(),
+      scheduledDate: formatDateOnly(test.scheduledDate),
       scheduledTime: test.scheduledTime,
       isScheduled: test.isScheduled,
       isPro: test.isPro,
@@ -614,6 +675,40 @@ export const TeacherDashboard = () => {
     const matchesChapter = !testFilterChapterId || testFilterChapterId === 'all' || test.chapterId === testFilterChapterId;
     return matchesClass && matchesCourse && matchesChapter;
   });
+
+  const handleToggleTestVisibility = async (test: Test, visible: boolean) => {
+    if (visibilityUpdatingTestId) return;
+    const previousVisibility = test.isVisible !== false;
+    setVisibilityUpdatingTestId(test.id);
+    setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: visible } : item));
+    try {
+      const { data, error } = await supabase
+        .from('tests')
+        .update({ is_visible: visible })
+        .eq('id', test.id)
+        .select('id, is_visible')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('Test was not updated. You may not have permission to change this test.');
+      setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: data.is_visible } : item));
+      toast.success(data.is_visible ? 'Test is now visible to students' : 'Test hidden from students');
+    } catch (error) {
+      console.error('Failed to update test visibility:', error);
+      setTests((current) => current.map((item) => item.id === test.id ? { ...item, isVisible: previousVisibility } : item));
+      const message = error && typeof error === 'object' && 'message' in error
+        ? String((error as { message?: unknown }).message || '')
+        : error instanceof Error ? error.message : '';
+      toast.error(
+        /statement timeout|57014/i.test(message)
+          ? 'Database permission timeout: run fix-test-visibility-timeout.sql in Supabase SQL Editor.'
+          : /is_visible|schema cache|column/i.test(message)
+          ? 'Database update required: run fix-test-visibility.sql in Supabase SQL Editor.'
+          : message || 'Failed to update test visibility',
+      );
+    } finally {
+      setVisibilityUpdatingTestId(null);
+    }
+  };
 
   const availableTestCourses = courses.filter((course) => !testFilterClassId || testFilterClassId === 'all' || course.classId === testFilterClassId);
   const availableTestChapters = chapters.filter((chapter) => !testFilterCourseId || testFilterCourseId === 'all' || chapter.courseId === testFilterCourseId);
@@ -715,6 +810,7 @@ export const TeacherDashboard = () => {
     { key: 'doubts' as const, label: 'Doubts', icon: MessageCircle },
     { key: 'notices' as const, label: 'Notices', icon: Megaphone },
     { key: 'leaderboard' as const, label: 'Leaderboard', icon: Trophy },
+    { key: 'live-monitor' as const, label: 'Live Monitor', icon: Radio },
     { key: 'attempts' as const, label: 'Successful Attempts', icon: CheckCircle2 },
     { key: 'talent' as const, label: 'Talent Search', icon: Sparkles },
     { key: 'upgrades' as const, label: 'Upgrades', icon: Sparkles },
@@ -724,7 +820,7 @@ export const TeacherDashboard = () => {
     { key: 'ai-usage' as const, label: 'AI Usage Tracker', icon: Activity },
     { key: 'settings' as const, label: 'Settings', icon: Settings },
     { key: 'share-signup' as const, label: 'Share Signup Link', icon: Share2 },
-  ];
+  ].filter(() => userRole !== 'operator');
 
   const renderSidebarSection = () => {
     switch (sidebarSection) {
@@ -757,6 +853,8 @@ export const TeacherDashboard = () => {
         );
       case 'attempts':
         return <AttemptedStudents classes={classes} />;
+      case 'live-monitor':
+        return <LiveExamMonitor classes={classes} courses={courses} chapters={chapters} tests={tests} />;
       case 'talent':
         return <TalentSearch classes={classes} />;
       case 'upgrades':
@@ -858,7 +956,7 @@ export const TeacherDashboard = () => {
               <SidebarGroupLabel>Dashboard</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  <SidebarMenuItem>
+                  {userRole !== 'operator' && <SidebarMenuItem>
                     <SidebarMenuButton
                       isActive={sidebarSection === null}
                       onClick={() => setSidebarSection(null)}
@@ -867,14 +965,30 @@ export const TeacherDashboard = () => {
                       <LayoutDashboard className="h-4 w-4" />
                       <span>Management</span>
                     </SidebarMenuButton>
-                  </SidebarMenuItem>
+                  </SidebarMenuItem>}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
             <SidebarGroup>
-              <SidebarGroupLabel>Tools</SidebarGroupLabel>
+              <SidebarGroupLabel>{userRole === 'operator' ? 'Test Workspace' : 'Tools'}</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
+                  {userRole === 'operator' && (
+                    <>
+                      <SidebarMenuItem>
+                        <SidebarMenuButton isActive={activeTab === 'create-test'} onClick={() => setActiveTab('create-test')} tooltip="Create Test">
+                          <Plus className="h-4 w-4" />
+                          <span>Create Test</span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                      <SidebarMenuItem>
+                        <SidebarMenuButton isActive={activeTab === 'tests'} onClick={() => setActiveTab('tests')} tooltip="Tests">
+                          <FileText className="h-4 w-4" />
+                          <span>Tests</span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    </>
+                  )}
                   {sidebarItems.map((item) => (
                     <SidebarMenuItem key={item.key}>
                       <SidebarMenuButton
@@ -884,6 +998,7 @@ export const TeacherDashboard = () => {
                       >
                         <item.icon className="h-4 w-4" />
                         <span>{item.label}</span>
+                        {item.key === 'live-monitor' && hasLiveAttempts && <span className="ml-auto h-2 w-2 animate-pulse rounded-full bg-emerald-500" aria-label="Active exams" />}
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   ))}
@@ -903,9 +1018,13 @@ export const TeacherDashboard = () => {
             <div className="flex items-center gap-3">
               <SidebarTrigger className="hidden md:inline-flex" />
               <div className="flex flex-col space-y-1">
-                <h1 className="text-3xl font-bold tracking-tight">Teacher Dashboard</h1>
+                <h1 className="text-3xl font-bold tracking-tight">
+                  {userRole === 'operator' ? 'Test Workspace' : 'Teacher Dashboard'}
+                </h1>
                 <p className="text-muted-foreground">
-                  Manage your classes, subjects, chapters, and create tests for your students.
+                  {userRole === 'operator'
+                    ? 'Create and manage tests assigned to your workspace.'
+                    : 'Manage your classes, subjects, chapters, and create tests for your students.'}
                 </p>
               </div>
             </div>
@@ -915,10 +1034,12 @@ export const TeacherDashboard = () => {
             ) : (
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as typeof activeTab)} className="space-y-6">
               <TabsList className="flex flex-wrap h-auto gap-1 w-full">
+                {userRole !== 'operator' && <>
                 <TabsTrigger value="classes" className="flex-1 min-w-[80px] text-xs sm:text-sm">Classes</TabsTrigger>
                 <TabsTrigger value="students" className="flex-1 min-w-[80px] text-xs sm:text-sm">Students</TabsTrigger>
                 <TabsTrigger value="courses" className="flex-1 min-w-[80px] text-xs sm:text-sm">Subjects</TabsTrigger>
                 <TabsTrigger value="chapters" className="flex-1 min-w-[80px] text-xs sm:text-sm">Chapters</TabsTrigger>
+                </>}
                 <TabsTrigger value="create-test" className="flex-1 min-w-[80px] text-xs sm:text-sm">Create Test</TabsTrigger>
                 <TabsTrigger value="tests" className="flex-1 min-w-[80px] text-xs sm:text-sm">Tests</TabsTrigger>
               </TabsList>
@@ -1491,7 +1612,7 @@ export const TeacherDashboard = () => {
                           variant="ghost"
                           size="sm"
                           className="h-8 w-8 p-0"
-                          title="Question analytics"
+                          title="Question difficulty calibration"
                           onClick={(e) => {
                             e.stopPropagation();
                             setAnalyticsTest(test);
@@ -1582,6 +1703,12 @@ export const TeacherDashboard = () => {
                           className="text-xs flex items-center gap-1 cursor-pointer text-muted-foreground"
                         >
                           <Lock className="h-3 w-3" /> Lock (disable delete)
+                        </Label>
+                      </div>
+                      <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
+                        <Checkbox id={`visible-${test.id}`} checked={test.isVisible !== false} disabled={visibilityUpdatingTestId === test.id} onCheckedChange={(checked) => handleToggleTestVisibility(test, checked === true)} />
+                        <Label htmlFor={`visible-${test.id}`} className="text-xs flex items-center gap-1 cursor-pointer text-muted-foreground">
+                          <Eye className="h-3 w-3" /> Visible to students
                         </Label>
                       </div>
                       {/* Test title below the icons line, above the subject */}
@@ -1763,6 +1890,13 @@ export const TeacherDashboard = () => {
                   <p className="text-xs text-muted-foreground">
                     0 = no penalty. e.g. 0.25 deducts a quarter mark for each wrong answer.
                   </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleQuestions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))} /> Shuffle question order per student</label>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleOptions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleOptions: e.target.checked }))} /> Shuffle answer options per student</label>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.enableProctoring} onChange={(e) => setNewTest((prev) => ({ ...prev, enableProctoring: e.target.checked }))} /> Require fullscreen and monitor focus changes</label>
+                  {newTest.enableProctoring && <div className="space-y-1"><Label htmlFor="proctor-warning-limit">Warnings before auto-submit</Label><Input id="proctor-warning-limit" type="number" min="1" max="10" value={newTest.proctoringWarningLimit} onChange={(e) => setNewTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div>}
                 </div>
 
 

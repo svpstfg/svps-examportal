@@ -4,6 +4,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { FileText, Download, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { openPrivateStorageFile } from "@/lib/privateStorage";
 
 const PaperView = () => {
   const { id } = useParams<{ id: string }>();
@@ -30,12 +32,13 @@ const PaperView = () => {
     load();
   }, [id]);
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!paper) return;
-    const { data } = supabase.storage
-      .from("question-papers")
-      .getPublicUrl(paper.file_path);
-    window.open(data.publicUrl, "_blank");
+    try {
+      await openPrivateStorageFile("question-papers", paper.file_path);
+    } catch {
+      toast.error("Could not open this question paper.");
+    }
   };
 
   if (loading) {

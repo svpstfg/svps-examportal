@@ -32,6 +32,7 @@ interface StudentRow {
   id: string;
   name: string;
   email: string;
+  dateOfBirth: string | null;
   isLocked: boolean;
   classAssignments: ClassAssignment[];
 }
@@ -138,10 +139,21 @@ export const StudentManagement = ({ classes }: StudentManagementProps) => {
         return;
       }
 
-      const { data: studentsData, error: studentsError } = await supabase
+      let { data: studentsData, error: studentsError } = await supabase
         .from('students')
-        .select('id, name, email, is_locked')
+        .select('id, name, email, date_of_birth, is_locked')
         .in('id', studentIds);
+
+      // Keep the student list usable while an older remote schema is waiting
+      // for the date_of_birth migration to be applied.
+      if (studentsError) {
+        const fallback = await supabase
+          .from('students')
+          .select('id, name, email, is_locked')
+          .in('id', studentIds);
+        studentsData = fallback.data as typeof studentsData;
+        studentsError = fallback.error;
+      }
 
       if (studentsError) throw studentsError;
 
@@ -152,6 +164,7 @@ export const StudentManagement = ({ classes }: StudentManagementProps) => {
           id: student?.id || '',
           name: student?.name || 'Unknown',
           email: student?.email || '',
+          dateOfBirth: (student as any)?.date_of_birth || null,
           isLocked: (student as any)?.is_locked ?? false,
           classAssignments: []
         };
@@ -532,7 +545,9 @@ export const StudentManagement = ({ classes }: StudentManagementProps) => {
                 <Users className="h-5 w-5" />
                 <span>Students ({filteredStudents.length})</span>
               </CardTitle>
-              <CardDescription>Manage your students and their access tiers</CardDescription>
+              <CardDescription>
+                Manage your students and their access tiers. Passwords cannot be viewed; use Set Password to create a new one.
+              </CardDescription>
             </div>
             <Button
               variant="outline"
@@ -544,6 +559,7 @@ export const StudentManagement = ({ classes }: StudentManagementProps) => {
                   filteredStudents.map(s => ({
                     Name: s.name,
                     Email: s.email,
+                    'Date of Birth': s.dateOfBirth || 'Not provided',
                     Classes: s.classAssignments.map(assignment => getClassName(assignment.classId)).join(', '),
                     Tier: s.classAssignments[0]?.tier || 'free',
                     Enrolled: s.classAssignments[0] ? format(s.classAssignments[0].enrolledAt, 'yyyy-MM-dd') : '—',

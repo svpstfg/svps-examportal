@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Plus, Type, Calculator, AlignLeft, Trash2, Image as ImageIcon, Upload, Download, FileJson, Pencil, Save, X, ChevronUp, ChevronDown, Table as TableIcon, Sparkles, Loader2, Library, BookmarkPlus } from 'lucide-react';
+import { Plus, Type, Calculator, AlignLeft, Trash2, Image as ImageIcon, Upload, Download, FileJson, Pencil, Save, X, ChevronUp, ChevronDown, Table as TableIcon, Sparkles, Loader2, Library, BookmarkPlus, Video, Music2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { QuestionBankManager, saveQuestionToBank } from './QuestionBankManager';
 import { useAuth } from '@/hooks/useAuth';
@@ -35,6 +35,27 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
   const builderRef = useRef<HTMLDivElement>(null);
   const { user } = useAuth();
   const [bankOpen, setBankOpen] = useState(false);
+  const [audioUploading, setAudioUploading] = useState(false);
+
+  const handleAudioUpload = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/')) { toast.error('Choose an audio file.'); return; }
+    if (file.size > 50 * 1024 * 1024) { toast.error('Audio files must be 50 MB or smaller.'); return; }
+    if (!user) { toast.error('Sign in as a teacher to upload audio.'); return; }
+    setAudioUploading(true);
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `${user.id}/${crypto.randomUUID()}-${safeName}`;
+    try {
+      const { error } = await supabase.storage.from('question-audio').upload(path, file, { contentType: file.type, upsert: false });
+      if (error) throw error;
+      const { data } = supabase.storage.from('question-audio').getPublicUrl(path);
+      setCurrentQuestion((question) => ({ ...question, audioUrl: data.publicUrl }));
+      toast.success('Audio added to the question.');
+    } catch (error) {
+      console.error('Question audio upload failed:', error);
+      toast.error(`Audio upload failed: ${error instanceof Error ? error.message : 'Check the question-audio bucket migration.'}`);
+    } finally { setAudioUploading(false); }
+  };
 
   const handleSaveToBank = async (question: Question) => {
     if (!user) return;
@@ -84,6 +105,9 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
       correctAnswer: 0,
       explanation: '',
       explanationImage: '',
+      lessonPlanCategory: '',
+      videoUrl: '',
+      audioUrl: '',
     });
     // clear any pasted image metadata tracked while building a question
     try { setPastedImages && setPastedImages([]); } catch (e) { /* noop if not initialized yet */ }
@@ -103,6 +127,9 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
     correctAnswer: 0,
     explanation: '',
     explanationImage: '',
+    lessonPlanCategory: '',
+    videoUrl: '',
+    audioUrl: '',
   });
 
   interface PastedImage {
@@ -1317,7 +1344,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                 <TabsTrigger value="image">Image</TabsTrigger>
               </TabsList>
               
-              <TabsContent value="text" className="space-y-2">
+              <TabsContent value="text" tabIndex={-1} className="space-y-2">
                 <div
                   ref={questionRichRef}
                   contentEditable
@@ -1334,7 +1361,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                 />
               </TabsContent>
               
-              <TabsContent value="image">
+              <TabsContent value="image" tabIndex={-1}>
                 <ImageUploadField
                   label="Question Image"
                   value={currentQuestion.questionImage}
@@ -1412,7 +1439,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                       <TabsTrigger value="image">Image</TabsTrigger>
                     </TabsList>
                     
-                    <TabsContent value="text" className="space-y-2">
+                    <TabsContent value="text" tabIndex={-1} className="space-y-2">
                       <div
                         ref={(el) => { optionRichRefs.current[index] = el; }}
                         contentEditable
@@ -1429,7 +1456,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                       />
                     </TabsContent>
                     
-                    <TabsContent value="image">
+                    <TabsContent value="image" tabIndex={-1}>
                       <ImageUploadField
                         label={`Option ${index + 1} Image`}
                         value={currentQuestion.optionImages?.[index]}
@@ -1522,6 +1549,27 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
             </Select>
           </div>
 
+          <div className="space-y-3 rounded-lg border border-dashed p-3">
+            <Label>Question media (optional)</Label>
+            <div className="space-y-2">
+              <Label htmlFor="question-video-url" className="flex items-center gap-2 text-sm"><Video className="h-4 w-4" />YouTube video link</Label>
+              <Input id="question-video-url" type="url" value={currentQuestion.videoUrl || ''} onChange={(event) => setCurrentQuestion((question) => ({ ...question, videoUrl: event.target.value }))} placeholder="https://www.youtube.com/watch?v=..." />
+              <p className="text-xs text-muted-foreground">The video will be embedded above the answer options.</p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="question-audio-file" className="flex items-center gap-2 text-sm"><Music2 className="h-4 w-4" />Upload audio (MP3, M4A, WAV, OGG; up to 50 MB)</Label>
+              <Input id="question-audio-file" type="file" accept="audio/*" disabled={audioUploading} onChange={(event) => { void handleAudioUpload(event.target.files?.[0]); event.currentTarget.value = ''; }} />
+              {audioUploading && <p className="text-xs text-muted-foreground">Uploading audio…</p>}
+              {currentQuestion.audioUrl && <div className="flex items-center gap-2"><audio controls preload="none" src={currentQuestion.audioUrl} className="w-full" /><Button type="button" variant="ghost" size="sm" onClick={() => setCurrentQuestion((question) => ({ ...question, audioUrl: '' }))}>Remove</Button></div>}
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-lg border border-dashed p-3">
+            <Label htmlFor="lesson-plan-category">Lesson-plan category (optional)</Label>
+            <Input id="lesson-plan-category" value={currentQuestion.lessonPlanCategory || ''} onChange={(event) => setCurrentQuestion((question) => ({ ...question, lessonPlanCategory: event.target.value }))} placeholder="e.g. Fractions – application, Algebra – equations" />
+            <p className="text-xs text-muted-foreground">Used to create a category-wise performance table in the answer sheet. Leave blank if this question does not need curriculum mapping.</p>
+          </div>
+
           {/* Explanation Field with Image */}
           <div className="space-y-4">
             <Label htmlFor="explanation">Explanation (Optional)</Label>
@@ -1532,7 +1580,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                 <TabsTrigger value="image">Image</TabsTrigger>
               </TabsList>
               
-              <TabsContent value="text" className="space-y-2">
+              <TabsContent value="text" tabIndex={-1} className="space-y-2">
                 <div
                   ref={explanationRichRef}
                   contentEditable
@@ -1544,7 +1592,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
                 />
               </TabsContent>
               
-              <TabsContent value="image">
+              <TabsContent value="image" tabIndex={-1}>
                 <ImageUploadField
                   label="Explanation Image"
                   value={currentQuestion.explanationImage}

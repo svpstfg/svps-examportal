@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { format } from "date-fns";
 import { Class } from "@/types";
+import { openPrivateStorageFile } from "@/lib/privateStorage";
 
 interface QuestionPaper {
   id: string;
@@ -48,11 +49,12 @@ export const QuestionPaperDownload = ({ enrolledClassIds, selectedClassId, class
     ? papers
     : papers.filter((p) => p.class_id === selectedClassId);
 
-  const handleDownload = (paper: QuestionPaper) => {
-    const { data } = supabase.storage
-      .from("question-papers")
-      .getPublicUrl(paper.file_path);
-    window.open(data.publicUrl, "_blank");
+  const handleDownload = async (paper: QuestionPaper) => {
+    try {
+      await openPrivateStorageFile("question-papers", paper.file_path);
+    } catch {
+      toast.error("Could not open this question paper.");
+    }
   };
 
   const getClassName = (classId: string) =>

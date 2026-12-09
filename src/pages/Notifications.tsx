@@ -26,6 +26,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { format, formatDistanceToNow } from "date-fns";
+import { toast } from "sonner";
+import { openPrivateStorageFile } from "@/lib/privateStorage";
 
 interface Notice {
   id: string;
@@ -110,11 +112,12 @@ const Notifications = () => {
     setLoading(false);
   };
 
-  const getAttachmentUrl = (path: string) => {
-    const { data } = supabase.storage
-      .from("notice-attachments")
-      .getPublicUrl(path);
-    return data.publicUrl;
+  const openAttachment = async (path: string) => {
+    try {
+      await openPrivateStorageFile("notice-attachments", path);
+    } catch {
+      toast.error("Could not open this attachment.");
+    }
   };
 
   const filtered = useMemo(() => {
@@ -254,9 +257,11 @@ const Notifications = () => {
                         <TableCell>
                           {n.attachment_path && n.attachment_name ? (
                             <a
-                              href={getAttachmentUrl(n.attachment_path)}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              href="#"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                void openAttachment(n.attachment_path ?? "");
+                              }}
                               className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline max-w-[160px]"
                               title={n.attachment_name}
                             >

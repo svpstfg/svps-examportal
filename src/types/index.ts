@@ -29,11 +29,21 @@ export interface Question {
   id: string;
   question: string;
   questionImage?: string;
+  /** Optional YouTube lesson/context clip attached to this question. */
+  videoUrl?: string;
+  /** Optional uploaded or hosted audio clip attached to this question. */
+  audioUrl?: string;
+  /** Counts of explicit student play actions, keyed by media URL. */
+  mediaPlayCounts?: Record<string, number>;
   options: string[];
   optionImages?: string[];
   correctAnswer: number;
   explanation: string;
   explanationImage?: string;
+  /** Optional teacher-defined lesson-plan / learning-outcome category. */
+  lessonPlanCategory?: string;
+  /** Teacher-assigned difficulty tag for analytics. */
+  difficulty?: 'easy' | 'medium' | 'hard';
 }
 
 export interface Test {
@@ -47,10 +57,18 @@ export interface Test {
   scheduledTime?: string;
   isScheduled: boolean;
   isPro: boolean;
+  isVisible?: boolean;
   isLocked?: boolean;
   closeAfterSchedule?: boolean;
   singleAttempt?: boolean;
   negativeMarking?: number;
+  /** Track tab switches / fullscreen exits during the exam. */
+  enableProctoring?: boolean;
+  /** Students may retake this test in practice mode. */
+  allowPractice?: boolean;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  proctoringWarningLimit?: number;
 }
 
 export interface StudentEnrollment {
@@ -78,7 +96,10 @@ export interface TestAttempt {
   completedAt: Date;
   timeSpent: number;
   questionTimes?: number[];
+  mediaPlayCounts?: Record<string, number[][]>;
   status?: 'completed' | 'unfinished';
+  questionOrder?: number[];
+  optionOrder?: number[][];
 }
 
 export interface Teacher {
