@@ -83,7 +83,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
     setLoading(true);
     const recentSince = new Date(Date.now() - 15 * 60_000).toISOString();
     const activeResult = await supabase.from("test_attempts")
-      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,question_media_plays,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
+      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
       .eq("test_id", testId).eq("status", "in_progress").order("last_seen_at", { ascending: false }).limit(250)
       .abortSignal(AbortSignal.timeout(12_000));
     if (requestId !== loadRequestIdRef.current) return;
@@ -107,7 +107,7 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
     // Active students are rendered as soon as their small query returns. Recent
     // submissions are supplementary and must not hold the live monitor spinner.
     const recentResult = await supabase.from("test_attempts")
-      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,question_media_plays,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
+      .select("id,test_id,student_id,answers,score,time_spent,remaining_seconds,current_question_index,exam_session_id,question_times,tab_switch_count,fullscreen_exit_count,proctoring,status,created_at,completed_at,updated_at,last_seen_at,session_conflict_count,session_conflict_events,students(name,email)")
       .eq("test_id", testId).eq("status", "completed").gte("completed_at", recentSince)
       .order("completed_at", { ascending: false }).limit(100).abortSignal(AbortSignal.timeout(12_000));
     if (requestId !== loadRequestIdRef.current) return;
@@ -274,3 +274,4 @@ export const LiveExamMonitor = ({ classes, courses, chapters, tests }: Props) =>
     </div>
   );
 };
+
