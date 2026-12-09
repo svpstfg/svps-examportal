@@ -93,6 +93,7 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
     ["Accuracy", `${accuracy}% of attempted questions correct`],
     ["Answer confidence", `${confidence} (${attemptRate}% attempted)`],
     ["Time management", `${timeManagement} — ${formatTime(avgTime)} per attempt; target ${formatTime(plannedTimePerQuestion)}`],
+    ["Exam focus warnings", `${Number(attempt.proctoring?.tab_switches) || 0} tab switches; ${Number(attempt.proctoring?.fullscreen_exits) || 0} fullscreen exits`],
   ];
   const getMediaPlayCount = (kind: 'video' | 'audio', index: number) => {
     const saved = attempt.mediaPlayCounts?.[kind] as unknown as unknown[] | undefined;

@@ -876,6 +876,7 @@ export type Database = {
           is_visible: boolean
           negative_marking: number
           proctoring_warning_limit: number
+          proctoring_auto_submit: boolean
           questions: NonNullable<Json>
           results_published: boolean
           scheduled_date: string | null
@@ -901,6 +902,7 @@ export type Database = {
           is_visible?: boolean
           negative_marking?: number
           proctoring_warning_limit?: number
+          proctoring_auto_submit?: boolean
           questions?: NonNullable<Json>
           results_published?: boolean
           scheduled_date?: string | null
@@ -925,6 +927,7 @@ export type Database = {
           is_visible?: boolean
           negative_marking?: number
           proctoring_warning_limit?: number
+          proctoring_auto_submit?: boolean
           questions?: NonNullable<Json>
           results_published?: boolean
           scheduled_date?: string | null

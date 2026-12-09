@@ -333,6 +333,7 @@ export const StudentDashboard = () => {
             shuffleOptions: Boolean((t as any).shuffle_options),
             enableProctoring: Boolean((t as any).enable_proctoring),
             proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
+            proctoringAutoSubmit: (t as any).proctoring_auto_submit ?? true,
           })) || [];
 
           setClasses(transformedClasses);
@@ -441,7 +442,8 @@ export const StudentDashboard = () => {
           shuffleQuestions: Boolean((t as any).shuffle_questions),
           shuffleOptions: Boolean((t as any).shuffle_options),
           enableProctoring: Boolean((t as any).enable_proctoring),
-          proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3
+          proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
+          proctoringAutoSubmit: (t as any).proctoring_auto_submit ?? true
         })) || [];
 
         const attemptRows = [...(attemptsRes.data || [])];
@@ -612,7 +614,7 @@ export const StudentDashboard = () => {
       void syncAttemptProgress();
       const total = counts.tab + counts.fullscreen;
       setProctorWarning({ type, count: total });
-      if (total >= (currentTest.proctoringWarningLimit || 3)) {
+      if (currentTest.proctoringAutoSubmit !== false && total >= (currentTest.proctoringWarningLimit || 3)) {
         setProctorWarning(null);
         toast.error('Warning limit exceeded. Your test is being submitted.');
         void handleSubmitTest();
@@ -624,7 +626,11 @@ export const StudentDashboard = () => {
         if (!document.hidden && Date.now() > mediaFrameFocusGraceUntilRef.current) recordViolation('tab_switch');
       }, 150);
     };
-    const onFullscreen = () => { if (!document.fullscreenElement) recordViolation('fullscreen_exit'); };
+    const onFullscreen = () => {
+      // Embedded video players can temporarily change fullscreen state as part
+      // of normal playback. Treat that transition like the player focus grace.
+      if (!document.fullscreenElement && Date.now() > mediaFrameFocusGraceUntilRef.current) recordViolation('fullscreen_exit');
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     document.addEventListener('fullscreenchange', onFullscreen);
@@ -1632,7 +1638,10 @@ export const StudentDashboard = () => {
                   videoPlayCount={mediaPlayCountsDisplayRef.current.video?.[currentQuestionIndex]?.[originalQuestionIndex] || 0}
                   audioPlayCount={mediaPlayCountsDisplayRef.current.audio?.[currentQuestionIndex]?.[originalQuestionIndex] || 0}
                   onVideoPlay={() => recordMediaPlay('video', originalQuestionIndex)}
-                  onVideoFocus={() => { mediaFrameFocusGraceUntilRef.current = Date.now() + 1500; }}
+                  // A click inside YouTube's cross-origin iframe blurs the exam
+                  // window for the duration of playback. Keep that focus change
+                  // exempt while the student is interacting with the player.
+                  onVideoFocus={() => { mediaFrameFocusGraceUntilRef.current = Date.now() + 60_000; }}
                   onAudioPlay={() => recordMediaPlay('audio', originalQuestionIndex)}
                 />
                 <div className="grid gap-3">
@@ -1746,7 +1755,7 @@ export const StudentDashboard = () => {
               <DialogTitle>Exam focus warning</DialogTitle>
               <DialogDescription>
                 {proctorWarning?.type === 'fullscreen_exit' ? 'Fullscreen mode was exited.' : 'A tab switch or window focus change was detected.'}
-                {' '}Warning {proctorWarning?.count} of {currentTest.proctoringWarningLimit || 3}. The test will submit automatically when the warning limit is reached.
+                {' '}Warning {proctorWarning?.count} of {currentTest.proctoringWarningLimit || 3}.{currentTest.proctoringAutoSubmit === false ? ' Warnings are being recorded; your test will not auto-submit.' : ' The test will submit automatically when the warning limit is reached.'}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter><Button onClick={() => { setProctorWarning(null); if (currentTest.enableProctoring && !document.fullscreenElement) void document.documentElement.requestFullscreen().catch(() => {}); }}>Return to exam</Button></DialogFooter>

@@ -130,6 +130,7 @@ export const TeacherDashboard = () => {
     shuffleOptions: false,
     enableProctoring: false,
     proctoringWarningLimit: 3,
+    proctoringAutoSubmit: true,
   });
 
   // Load data from Supabase
@@ -143,7 +144,7 @@ export const TeacherDashboard = () => {
           supabase.from('classes').select('id,name,description,teacher_id,created_at,student_count,invite_code').order('created_at', { ascending: false }),
           supabase.from('courses').select('id,name,description,class_id,created_at').order('created_at', { ascending: false }),
           supabase.from('chapters').select('id,name,description,course_id').order('created_at', { ascending: false }),
-          supabase.from('tests').select('id,title,duration,chapter_id,questions,created_at,scheduled_date,scheduled_time,is_scheduled,is_pro,is_visible,is_locked,close_after_schedule,single_attempt,negative_marking,shuffle_questions,shuffle_options,enable_proctoring,proctoring_warning_limit').order('created_at', { ascending: false }),
+          supabase.from('tests').select('id,title,duration,chapter_id,questions,created_at,scheduled_date,scheduled_time,is_scheduled,is_pro,is_visible,is_locked,close_after_schedule,single_attempt,negative_marking,shuffle_questions,shuffle_options,enable_proctoring,proctoring_warning_limit,proctoring_auto_submit').order('created_at', { ascending: false }),
         ]);
 
         if (classesRes.error) throw classesRes.error;
@@ -204,6 +205,7 @@ export const TeacherDashboard = () => {
           shuffleOptions: Boolean((t as any).shuffle_options),
           enableProctoring: Boolean((t as any).enable_proctoring),
           proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3,
+          proctoringAutoSubmit: (t as any).proctoring_auto_submit ?? true,
 
         })) || [];
 
@@ -493,6 +495,7 @@ export const TeacherDashboard = () => {
           shuffle_options: newTest.shuffleOptions,
           enable_proctoring: newTest.enableProctoring,
           proctoring_warning_limit: newTest.proctoringWarningLimit,
+          proctoring_auto_submit: newTest.proctoringAutoSubmit,
         } as any)
         .select()
         .single();
@@ -517,6 +520,7 @@ export const TeacherDashboard = () => {
         shuffleOptions: Boolean((data as any).shuffle_options),
         enableProctoring: Boolean((data as any).enable_proctoring),
         proctoringWarningLimit: Number((data as any).proctoring_warning_limit) || 3,
+        proctoringAutoSubmit: (data as any).proctoring_auto_submit ?? true,
       };
 
       setTests(prev => [transformedTest, ...prev]);
@@ -537,6 +541,7 @@ export const TeacherDashboard = () => {
         shuffleOptions: false,
         enableProctoring: false,
         proctoringWarningLimit: 3,
+        proctoringAutoSubmit: true,
       });
       toast.success('Test created successfully!');
     } catch (error) {
@@ -1896,7 +1901,7 @@ export const TeacherDashboard = () => {
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleQuestions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))} /> Shuffle question order per student</label>
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.shuffleOptions} onChange={(e) => setNewTest((prev) => ({ ...prev, shuffleOptions: e.target.checked }))} /> Shuffle answer options per student</label>
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.enableProctoring} onChange={(e) => setNewTest((prev) => ({ ...prev, enableProctoring: e.target.checked }))} /> Require fullscreen and monitor focus changes</label>
-                  {newTest.enableProctoring && <div className="space-y-1"><Label htmlFor="proctor-warning-limit">Warnings before auto-submit</Label><Input id="proctor-warning-limit" type="number" min="1" max="10" value={newTest.proctoringWarningLimit} onChange={(e) => setNewTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div>}
+                  {newTest.enableProctoring && <><div className="space-y-1"><Label htmlFor="proctor-warning-limit">Warning limit</Label><Input id="proctor-warning-limit" type="number" min="1" max="10" value={newTest.proctoringWarningLimit} onChange={(e) => setNewTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTest.proctoringAutoSubmit} onChange={(e) => setNewTest((prev) => ({ ...prev, proctoringAutoSubmit: e.target.checked }))} /> Automatically submit when the warning limit is reached</label></>}
                 </div>
 
 

@@ -3,7 +3,8 @@
 ALTER TABLE public.tests
   ADD COLUMN IF NOT EXISTS shuffle_questions boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS shuffle_options boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS proctoring_warning_limit integer NOT NULL DEFAULT 3;
+  ADD COLUMN IF NOT EXISTS proctoring_warning_limit integer NOT NULL DEFAULT 3,
+  ADD COLUMN IF NOT EXISTS proctoring_auto_submit boolean NOT NULL DEFAULT true;
 
 ALTER TABLE public.test_attempts
   ADD COLUMN IF NOT EXISTS question_order jsonb NOT NULL DEFAULT '[]'::jsonb,

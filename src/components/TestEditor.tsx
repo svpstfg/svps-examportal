@@ -90,6 +90,7 @@ export const TestEditor = ({ test, chapters, courses, classes, onSave, onCancel 
           shuffle_options: editingTest.shuffleOptions ?? false,
           enable_proctoring: editingTest.enableProctoring ?? false,
           proctoring_warning_limit: editingTest.proctoringWarningLimit ?? 3,
+          proctoring_auto_submit: editingTest.proctoringAutoSubmit ?? true,
         } as any)
         .eq('id', editingTest.id);
 
@@ -236,7 +237,7 @@ export const TestEditor = ({ test, chapters, courses, classes, onSave, onCancel 
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.shuffleQuestions} onChange={(e) => setEditingTest((prev) => ({ ...prev, shuffleQuestions: e.target.checked }))} /> Shuffle question order per student</label>
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.shuffleOptions} onChange={(e) => setEditingTest((prev) => ({ ...prev, shuffleOptions: e.target.checked }))} /> Shuffle answer options per student</label>
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!editingTest.enableProctoring} onChange={(e) => setEditingTest((prev) => ({ ...prev, enableProctoring: e.target.checked }))} /> Require fullscreen and monitor focus changes</label>
-              {editingTest.enableProctoring && <div className="space-y-1"><Label htmlFor="edit-proctor-warning-limit">Warnings before auto-submit</Label><Input id="edit-proctor-warning-limit" type="number" min="1" max="10" value={editingTest.proctoringWarningLimit ?? 3} onChange={(e) => setEditingTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div>}
+              {editingTest.enableProctoring && <><div className="space-y-1"><Label htmlFor="edit-proctor-warning-limit">Warning limit</Label><Input id="edit-proctor-warning-limit" type="number" min="1" max="10" value={editingTest.proctoringWarningLimit ?? 3} onChange={(e) => setEditingTest((prev) => ({ ...prev, proctoringWarningLimit: Math.max(1, Math.min(10, Number(e.target.value) || 3)) }))} /></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={editingTest.proctoringAutoSubmit ?? true} onChange={(e) => setEditingTest((prev) => ({ ...prev, proctoringAutoSubmit: e.target.checked }))} /> Automatically submit when the warning limit is reached</label></>}
             </div>
 
 

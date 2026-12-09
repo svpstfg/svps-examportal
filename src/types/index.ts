@@ -67,6 +67,7 @@ export interface Test {
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   proctoringWarningLimit?: number;
+  proctoringAutoSubmit?: boolean;
 }
 
 export interface StudentEnrollment {
@@ -101,6 +102,7 @@ export interface TestAttempt {
   lastSeenAt?: Date;
   questionOrder?: number[];
   optionOrder?: number[][];
+  proctoring?: { tab_switches?: number; fullscreen_exits?: number; events?: { type: string; at: string }[] };
 }
 
 export interface Teacher {
