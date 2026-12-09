@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Clock, ArrowLeft, CheckCircle, AlertCircle } from "lucide-react";
 import { Test, Question } from "@/types";
 import { RichTextDisplay } from "./RichTextDisplay";
+import { QuestionMediaPlayer } from "./QuestionMediaPlayer";
 import { isAnswered, isAnswerCorrect } from "@/lib/answers";
 
 interface TestPreviewProps {
@@ -163,6 +164,7 @@ export const TestPreview = ({ test, onClose }: TestPreviewProps) => {
             )}
           </CardHeader>
           <CardContent className="space-y-4">
+            <QuestionMediaPlayer key={`${currentQuestionIndex}-${question.id}`} videoUrl={question.videoUrl} audioUrl={question.audioUrl} />
             <div className="grid gap-3">
               {question.options.map((option, index) => (
                 <Button

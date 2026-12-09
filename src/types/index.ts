@@ -33,8 +33,6 @@ export interface Question {
   videoUrl?: string;
   /** Optional uploaded or hosted audio clip attached to this question. */
   audioUrl?: string;
-  /** Counts of explicit student play actions, keyed by media URL. */
-  mediaPlayCounts?: Record<string, number>;
   options: string[];
   optionImages?: string[];
   correctAnswer: number;
@@ -97,7 +95,10 @@ export interface TestAttempt {
   timeSpent: number;
   questionTimes?: number[];
   mediaPlayCounts?: Record<string, number[][]>;
-  status?: 'completed' | 'unfinished';
+  status?: 'completed' | 'unfinished' | 'in_progress';
+  remainingSeconds?: number;
+  currentQuestionIndex?: number;
+  lastSeenAt?: Date;
   questionOrder?: number[];
   optionOrder?: number[][];
 }

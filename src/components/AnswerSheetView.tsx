@@ -94,9 +94,19 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
     ["Answer confidence", `${confidence} (${attemptRate}% attempted)`],
     ["Time management", `${timeManagement} — ${formatTime(avgTime)} per attempt; target ${formatTime(plannedTimePerQuestion)}`],
   ];
+  const getMediaPlayCount = (kind: 'video' | 'audio', index: number) => {
+    const saved = attempt.mediaPlayCounts?.[kind] as unknown as unknown[] | undefined;
+    if (!saved) return 0;
+    // Older attempts stored one total per original question; newer attempts
+    // keep a row per displayed question so shuffled tests still map exactly.
+    if (saved.some(Array.isArray)) {
+      return saved.reduce((total, slot) => total + (Array.isArray(slot) ? Number(slot[index]) || 0 : 0), 0);
+    }
+    return Number(saved[index]) || 0;
+  };
   const mediaPlayRows = test.questions.flatMap((question, index) => {
-    const videoPlays = (attempt.mediaPlayCounts?.video || []).reduce((total, slot) => total + (slot?.[index] || 0), 0);
-    const audioPlays = (attempt.mediaPlayCounts?.audio || []).reduce((total, slot) => total + (slot?.[index] || 0), 0);
+    const videoPlays = getMediaPlayCount('video', index);
+    const audioPlays = getMediaPlayCount('audio', index);
     return [
       ...(question.videoUrl ? [{ questionNumber: index + 1, kind: "Video", plays: videoPlays }] : []),
       ...(question.audioUrl ? [{ questionNumber: index + 1, kind: "Audio", plays: audioPlays }] : []),
@@ -353,7 +363,7 @@ export const AnswerSheetView = ({ attempt, test, studentName, onBack, subject, c
                   <img src={question.questionImage} alt="Question" className="max-h-24 rounded mb-2 ml-7" />
                 )}
 
-                {(question.videoUrl || question.audioUrl) && <div className="ml-7 my-2 rounded border bg-gray-50 p-2 text-[9px]"><strong>Media playback:</strong> {question.videoUrl ? `Video ${(attempt.mediaPlayCounts?.video || []).reduce((total, slot) => total + (slot?.[index] || 0), 0)} play(s)` : ''}{question.videoUrl && question.audioUrl ? ' · ' : ''}{question.audioUrl ? `Audio ${(attempt.mediaPlayCounts?.audio || []).reduce((total, slot) => total + (slot?.[index] || 0), 0)} play(s)` : ''}</div>}
+                {(question.videoUrl || question.audioUrl) && <div className="ml-7 my-2 rounded border bg-gray-50 p-2 text-[9px]"><strong>Media playback:</strong> {question.videoUrl ? `Video ${getMediaPlayCount('video', index)} play(s)` : ''}{question.videoUrl && question.audioUrl ? ' · ' : ''}{question.audioUrl ? `Audio ${getMediaPlayCount('audio', index)} play(s)` : ''}</div>}
 
                 {/* Options */}
                 <div className="ml-7 space-y-1">

@@ -956,6 +956,8 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
         id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         question: questionText,
         questionImage: typeof norm.questionImage === 'string' ? norm.questionImage : '',
+        videoUrl: typeof norm.videoUrl === 'string' ? norm.videoUrl.trim() : '',
+        audioUrl: typeof norm.audioUrl === 'string' ? norm.audioUrl.trim() : '',
         options,
         optionImages: Array.isArray(norm.optionImages) && norm.optionImages.length === 4
           ? norm.optionImages.map((u: any) => String(u ?? ''))
@@ -1112,7 +1114,7 @@ export const EnhancedQuestionFormV2: React.FC<EnhancedQuestionFormV2Props> = ({
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Upload a JSON file to bulk-add questions. Each question needs <code>question</code>, <code>options</code> (4 items), <code>correctAnswer</code> (0-3), and optional <code>explanation</code>, <code>questionImage</code>, <code>optionImages</code> (URLs).
+            Upload a JSON file to bulk-add questions. Each question needs <code>question</code>, <code>options</code> (4 items), <code>correctAnswer</code> (0-3), and optional <code>explanation</code>, <code>questionImage</code>, <code>videoUrl</code>, <code>audioUrl</code>, <code>optionImages</code> (URLs).
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => jsonFileRef.current?.click()}>

@@ -14,6 +14,7 @@ import { format } from "date-fns";
 import { Class, Course, Chapter, Question, Test, TestAttempt, Student } from "@/types";
 import { supabase } from "@/integrations/supabase/client";
 import { RichTextDisplay } from "./RichTextDisplay";
+import { QuestionMediaPlayer } from "./QuestionMediaPlayer";
 import { isAnswered, isAnswerCorrect, normalizeQuestionTime, getQuestionRemark } from "@/lib/answers";
 import { AnswerSheetView } from "./AnswerSheetView";
 import { useAuth } from "@/hooks/useAuth";
@@ -105,6 +106,7 @@ export const StudentDashboard = () => {
   const [mediaPlayCounts, setMediaPlayCounts] = useState<Record<string, number[]>>({});
   const mediaPlayCountsRef = useRef<Record<string, number[]>>({});
   const mediaPlayCountsDisplayRef = useRef<Record<string, number[][]>>({});
+  const mediaFrameFocusGraceUntilRef = useRef(0);
   const lastTeacherWarningAtRef = useRef<string | null>(null);
   const [proctorCounts, setProctorCounts] = useState({ tab: 0, fullscreen: 0 });
   const [proctorEvents, setProctorEvents] = useState<{ type: string; at: string }[]>([]);
@@ -164,7 +166,7 @@ export const StudentDashboard = () => {
         fullscreen_exit_count: proctorCountsRef.current.fullscreen,
         proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current, media_play_counts: mediaPlayCountsRef.current },
         exam_session_id: sessionId,
-        question_media_plays: mediaPlayCountsRef.current,
+        question_media_plays: mediaPlayCountsDisplayRef.current,
       } as any).eq('id', attemptId).eq('status', 'in_progress').eq('exam_session_id', sessionId).select('id').maybeSingle();
       if (error) throw error;
       if (!data) throw new Error('The active attempt was not updated. It may have been submitted or replaced in another session.');
@@ -362,10 +364,10 @@ export const StudentDashboard = () => {
         ]);
         const attemptsPromise = supabase
           .from('test_attempts')
-          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status')
-          .eq('student_id', studentData.id)
-          .eq('status', 'completed')
-          .order('completed_at', { ascending: false })
+          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
+          .in('student_id', studentIds)
+          .in('status', ['completed', 'in_progress'])
+          .order('updated_at', { ascending: false })
           .then((result) => { completeLoadStep(); return result; });
         const enrollmentsPromise = supabase
           .from('student_enrollments')
@@ -376,6 +378,15 @@ export const StudentDashboard = () => {
         const [classesRes, coursesRes, chaptersRes, testsRes] = await sharedPromise;
         const attemptsRes = await attemptsPromise;
         const enrollmentsRes = await enrollmentsPromise;
+
+        // Read in-progress attempts directly so a server-only resume can never
+        // be hidden by missing or expired browser localStorage.
+        const liveAttemptsRes = await supabase
+          .from('test_attempts')
+          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
+          .in('student_id', studentIds)
+          .eq('status', 'in_progress')
+          .order('updated_at', { ascending: false });
 
         if (classesRes.error) console.error('Classes error:', classesRes.error);
         if (coursesRes.error) console.error('Courses error:', coursesRes.error);
@@ -433,16 +444,23 @@ export const StudentDashboard = () => {
           proctoringWarningLimit: Number((t as any).proctoring_warning_limit) || 3
         })) || [];
 
-        const transformedAttempts: TestAttempt[] = attemptsRes.data?.map(a => ({
+        const attemptRows = [...(attemptsRes.data || [])];
+        for (const liveAttempt of liveAttemptsRes.data || []) {
+          if (!attemptRows.some((row) => row.id === liveAttempt.id)) attemptRows.push(liveAttempt);
+        }
+        const transformedAttempts: TestAttempt[] = attemptRows.map(a => ({
           id: a.id,
           testId: a.test_id,
           studentId: a.student_id,
           answers: a.answers || [],
           score: a.score,
-          completedAt: new Date(a.completed_at),
+          completedAt: new Date(a.completed_at || a.updated_at || a.created_at),
           timeSpent: a.time_spent,
           questionTimes: (a.question_times as any) || [],
-          status: ((a as any).status as 'completed' | 'unfinished') || 'completed',
+          status: a.status === 'in_progress' ? 'in_progress' : 'completed',
+          remainingSeconds: a.remaining_seconds == null ? undefined : Number(a.remaining_seconds),
+          currentQuestionIndex: Number(a.current_question_index) || 0,
+          lastSeenAt: a.last_seen_at ? new Date(a.last_seen_at) : undefined,
         })) || [];
 
         const enrollments = enrollmentsRes.data || [];
@@ -553,6 +571,8 @@ export const StudentDashboard = () => {
             questionOrder: questionOrderRef.current,
             optionOrder: optionOrderRef.current,
             attemptId: currentAttemptIdRef.current,
+            mediaPlayCounts: mediaPlayCountsRef.current,
+            mediaPlayCountsDisplay: mediaPlayCountsDisplayRef.current,
             proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current, media_play_counts: mediaPlayCountsRef.current },
             savedAt: Date.now(),
           })
@@ -599,7 +619,11 @@ export const StudentDashboard = () => {
       }
     };
     const onVisibility = () => { if (document.hidden) recordViolation('tab_switch'); };
-    const onBlur = () => { if (!document.hidden) recordViolation('tab_switch'); };
+    const onBlur = () => {
+      window.setTimeout(() => {
+        if (!document.hidden && Date.now() > mediaFrameFocusGraceUntilRef.current) recordViolation('tab_switch');
+      }, 150);
+    };
     const onFullscreen = () => { if (!document.fullscreenElement) recordViolation('fullscreen_exit'); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
@@ -753,6 +777,7 @@ export const StudentDashboard = () => {
         fullscreen_exit_count: proctorCountsRef.current.fullscreen,
         proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current, media_play_counts: mediaPlayCountsRef.current },
         exam_session_id: activeSessionIdRef.current,
+            question_media_plays: mediaPlayCountsDisplayRef.current,
       } as any).eq('id', currentAttemptIdRef.current).eq('status', 'in_progress').eq('exam_session_id', activeSessionIdRef.current);
     }
   };
@@ -906,7 +931,7 @@ export const StudentDashboard = () => {
           sessionStorage.setItem(sessionKey, examSessionId);
         }
         const { data, error } = await supabase.from('test_attempts')
-          .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,exam_session_id,teacher_warning,updated_at,last_seen_at,session_conflict_count,session_conflict_events')
+          .select('id,test_id,answers,question_order,option_order,question_times,current_question_index,remaining_seconds,time_spent,proctoring,question_media_plays,exam_session_id,teacher_warning,updated_at,last_seen_at,session_conflict_count,session_conflict_events')
           .eq('student_id', examStudent.id).eq('status', 'in_progress').maybeSingle();
         if (error) throw error;
         serverAttempt = data;
@@ -962,7 +987,7 @@ export const StudentDashboard = () => {
             savedTimeLeft = Math.max(1, serverAttempt.remaining_seconds ?? (test.duration * 60 - (serverAttempt.time_spent || 0)));
             const canonicalTimes = serverAttempt.question_times || [];
             savedQuestionTimes = recoveredOrder.map((index) => canonicalTimes[index] || 0);
-            savedProgress = { attemptId: serverAttempt.id, proctoring: serverAttempt.proctoring };
+            savedProgress = { attemptId: serverAttempt.id, proctoring: serverAttempt.proctoring, mediaPlayCountsDisplay: serverAttempt.question_media_plays };
             toast.success('Recovered your saved exam from the server.');
           }
           if (!serverAttempt.exam_session_id) {
@@ -1056,10 +1081,32 @@ export const StudentDashboard = () => {
     setCurrentQuestionIndex(savedIndex);
     currentQuestionIndexRef.current = savedIndex;
     setSelectedAnswers(initialAnswers);
-    const restoredMediaCounts = savedProgress?.mediaPlayCounts || serverAttempt?.question_media_plays || existingProctoring?.media_play_counts || {};
+    const serverMediaPlays = serverAttempt?.question_media_plays;
+    const restoredMediaDisplay = savedProgress?.mediaPlayCountsDisplay || (
+      serverMediaPlays && typeof serverMediaPlays === 'object'
+        ? Object.fromEntries(Object.entries(serverMediaPlays as Record<string, unknown>).map(([kind, value]) => {
+            if (Array.isArray(value) && value.some((entry) => typeof entry === 'number')) {
+              // Migrate legacy per-question totals into display-order rows.
+              return [kind, questionOrderRef.current.map((originalIndex) => {
+                const row = new Array(test.questions.length).fill(0);
+                row[originalIndex] = Number(value[originalIndex]) || 0;
+                return row;
+              })];
+            }
+            return [kind, value];
+          }))
+        : {}
+    );
+    const restoredMediaCounts = savedProgress?.mediaPlayCounts || existingProctoring?.media_play_counts ||
+      Object.fromEntries(Object.entries(restoredMediaDisplay as Record<string, number[][]>).map(([kind, slots]) => [
+        kind,
+        Array.from({ length: test.questions.length }, (_, originalIndex) =>
+          (Array.isArray(slots) ? slots : []).reduce((total, slot) => total + (Number(slot?.[originalIndex]) || 0), 0),
+        ),
+      ]));
     mediaPlayCountsRef.current = restoredMediaCounts;
     setMediaPlayCounts(restoredMediaCounts);
-    mediaPlayCountsDisplayRef.current = savedProgress?.mediaPlayCountsDisplay || restoredMediaCounts;
+    mediaPlayCountsDisplayRef.current = restoredMediaDisplay;
     setMarkedQuestions(savedMarkedQuestions);
     setTimeLeft(savedTimeLeft);
     setIsTestActive(true);
@@ -1084,27 +1131,25 @@ export const StudentDashboard = () => {
   };
 
   const recordMediaPlay = (kind: 'video' | 'audio', originalIndex: number) => {
-    setMediaPlayCounts((current) => {
-      const next = { ...current, [kind]: [...(current[kind] || [])] };
-      next[kind][originalIndex] = (next[kind][originalIndex] || 0) + 1;
-      mediaPlayCountsRef.current = next;
-      const displayNext = { ...mediaPlayCountsDisplayRef.current, [kind]: [...(mediaPlayCountsDisplayRef.current[kind] || [])] };
-      const displayIndex = currentQuestionIndexRef.current;
-      if (!Array.isArray(displayNext[kind][displayIndex])) displayNext[kind][displayIndex] = [];
-      displayNext[kind][displayIndex][originalIndex] = next[kind][originalIndex];
-      mediaPlayCountsDisplayRef.current = displayNext;
-      try {
-        const activeStudent = studentRef.current;
-        const activeTest = currentTestRef.current;
-        if (activeStudent && activeTest) {
-          const key = RESUME_KEY(activeStudent.id, activeTest.id);
-          const saved = JSON.parse(localStorage.getItem(key) || '{}');
-          localStorage.setItem(key, JSON.stringify({ ...saved, mediaPlayCounts: next, mediaPlayCountsDisplay: displayNext }));
-        }
-      } catch { /* local answer recovery should continue if storage is unavailable */ }
-      void syncAttemptProgress();
-      return next;
-    });
+    const next = { ...mediaPlayCountsRef.current, [kind]: [...(mediaPlayCountsRef.current[kind] || [])] };
+    next[kind][originalIndex] = (next[kind][originalIndex] || 0) + 1;
+    mediaPlayCountsRef.current = next;
+    setMediaPlayCounts(next);
+    const displayNext = { ...mediaPlayCountsDisplayRef.current, [kind]: [...(mediaPlayCountsDisplayRef.current[kind] || [])] };
+    const displayIndex = currentQuestionIndexRef.current;
+    if (!Array.isArray(displayNext[kind][displayIndex])) displayNext[kind][displayIndex] = [];
+    displayNext[kind][displayIndex][originalIndex] = next[kind][originalIndex];
+    mediaPlayCountsDisplayRef.current = displayNext;
+    try {
+      const activeStudent = studentRef.current;
+      const activeTest = currentTestRef.current;
+      if (activeStudent && activeTest) {
+        const key = RESUME_KEY(activeStudent.id, activeTest.id);
+        const saved = JSON.parse(localStorage.getItem(key) || '{}');
+        localStorage.setItem(key, JSON.stringify({ ...saved, mediaPlayCounts: next, mediaPlayCountsDisplay: displayNext }));
+      }
+    } catch { /* local answer recovery should continue if storage is unavailable */ }
+    void syncAttemptProgress();
   };
 
   const selectAnswerAtQuestion = (questionIndex: number, answerIndex: number) => {
@@ -1190,7 +1235,7 @@ export const StudentDashboard = () => {
           fullscreen_exit_count: proctorCountsRef.current.fullscreen,
           proctoring: { tab_switches: proctorCountsRef.current.tab, fullscreen_exits: proctorCountsRef.current.fullscreen, events: proctorEventsRef.current },
           exam_session_id: activeSessionIdRef.current,
-          question_media_plays: mediaPlayCountsRef.current,
+          question_media_plays: mediaPlayCountsDisplayRef.current,
         } as any;
       if (!currentAttemptIdRef.current) {
         const { data: startedAttempt, error: startError } = await supabase.from('test_attempts').insert({
@@ -1265,7 +1310,7 @@ export const StudentDashboard = () => {
     const courseTests = tests.filter(test => 
       courseChapters.some(chapter => chapter.id === test.chapterId)
     );
-    const courseAttempts = attempts.filter(attempt => 
+    const courseAttempts = attempts.filter(attempt => attempt.status === 'completed' &&
       courseTests.some(test => test.id === attempt.testId)
     );
     return courseTests.length > 0 ? (courseAttempts.length / courseTests.length) * 100 : 0;
@@ -1294,7 +1339,7 @@ export const StudentDashboard = () => {
 
   // Teacher-set access restrictions
   const getRestriction = (test: Test): null | 'closed' | 'single' => {
-    if (test.singleAttempt && attempts.some(a => a.testId === test.id)) return 'single';
+    if (test.singleAttempt && completedAttempts.some(a => a.testId === test.id)) return 'single';
     if (test.closeAfterSchedule && test.isScheduled) {
       const start = getScheduledDateTime(test);
       if (start) {
@@ -1475,11 +1520,13 @@ export const StudentDashboard = () => {
     return teacherId ? testTabsByTeacher[teacherId]?.[tab] ?? true : true;
   };
 
-  const scheduledTests = availableTests.filter(test => test.isScheduled && !attempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "scheduledTests"));
+  const completedAttempts = attempts.filter((attempt) => attempt.status === 'completed');
+  const unfinishedAttempts = attempts.filter((attempt) => attempt.status === 'in_progress' || attempt.status === 'unfinished');
+  const scheduledTests = availableTests.filter(test => test.isScheduled && !completedAttempts.some(a => a.testId === test.id) && !unfinishedAttempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "scheduledTests"));
   const readyTests = availableTests.filter(test => !test.isScheduled || isTestAvailable(test));
-  const completedTests = readyTests.filter(test => attempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "completedTests"));
-  const newFreeTests = readyTests.filter(test => !test.isPro && !test.isScheduled && !attempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "newTests"));
-  const newProTests = readyTests.filter(test => test.isPro && !test.isScheduled && !attempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "proTests"));
+  const completedTests = readyTests.filter(test => completedAttempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "completedTests"));
+  const newFreeTests = readyTests.filter(test => !test.isPro && !test.isScheduled && !completedAttempts.some(a => a.testId === test.id) && !unfinishedAttempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "newTests"));
+  const newProTests = readyTests.filter(test => test.isPro && !test.isScheduled && !completedAttempts.some(a => a.testId === test.id) && !unfinishedAttempts.some(a => a.testId === test.id) && isTestTabEnabled(test, "proTests"));
   const freeTests = newFreeTests;
   const proTests = newProTests;
   // Tab visibility is a teacher setting, not dependent on whether the tab has
@@ -1493,8 +1540,9 @@ export const StudentDashboard = () => {
   const showProTab = isPortalTabEnabled("proTests");
   const showScheduledTab = isPortalTabEnabled("scheduledTests");
   const showCompletedTab = isPortalTabEnabled("completedTests");
+  const showUnfinishedTab = unfinishedAttempts.length > 0;
   // If teachers hide New Tests, take students straight to Scheduled Tests before Pro/Done.
-  const initialTestTab = showNewTab ? "free" : showScheduledTab ? "scheduled" : showProTab ? "pro" : "completed";
+  const initialTestTab = showUnfinishedTab ? "unfinished" : showNewTab ? "free" : showScheduledTab ? "scheduled" : showProTab ? "pro" : "completed";
 
   if (loading) {
     return (
@@ -1574,21 +1622,19 @@ export const StudentDashboard = () => {
             <Card>
               <CardHeader>
                 <CardTitle className="text-xl"><RichTextDisplay content={question.question} as="div" /></CardTitle>
+                {question.questionImage && <img src={question.questionImage} alt={`Question ${currentQuestionIndex + 1}`} className="mt-3 max-h-72 max-w-full rounded-lg object-contain" />}
               </CardHeader>
               <CardContent className="space-y-4">
-                {question.videoUrl && (() => {
-                  const videoId = (() => {
-                    try {
-                      const url = new URL(question.videoUrl);
-                      if (url.hostname === 'youtu.be') return url.pathname.slice(1);
-                      if (url.hostname.endsWith('youtube.com')) return url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).pop() || '';
-                    } catch { return ''; }
-                    return '';
-                  })();
-                  if (!videoId) return <p className="text-sm text-destructive">The video link is invalid.</p>;
-                  return <div className="space-y-2"><div className="aspect-video overflow-hidden rounded-lg bg-black"><iframe className="h-full w-full" src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}`} title={`Question ${currentQuestionIndex + 1} video`} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /></div><a className="text-sm text-primary underline" href={question.videoUrl} target="_blank" rel="noreferrer" onClick={() => recordMediaPlay('video', originalQuestionIndex)}>Open YouTube video · {mediaPlayCountsDisplayRef.current.video?.[currentQuestionIndex]?.[originalQuestionIndex] || 0} play(s) counted</a><p className="text-xs text-muted-foreground">Play the video, then answer the question.</p></div>;
-                })()}
-                {question.audioUrl && <div className="space-y-2 rounded-lg border p-3"><audio controls preload="metadata" src={question.audioUrl} className="w-full" onPlay={() => recordMediaPlay('audio', originalQuestionIndex)} /><p className="text-xs text-muted-foreground">Audio play count: {mediaPlayCountsDisplayRef.current.audio?.[currentQuestionIndex]?.[originalQuestionIndex] || 0}</p></div>}
+                <QuestionMediaPlayer
+                  key={`${currentQuestionIndex}-${originalQuestionIndex}-${question.videoUrl || question.audioUrl || ''}`}
+                  videoUrl={question.videoUrl}
+                  audioUrl={question.audioUrl}
+                  videoPlayCount={mediaPlayCountsDisplayRef.current.video?.[currentQuestionIndex]?.[originalQuestionIndex] || 0}
+                  audioPlayCount={mediaPlayCountsDisplayRef.current.audio?.[currentQuestionIndex]?.[originalQuestionIndex] || 0}
+                  onVideoPlay={() => recordMediaPlay('video', originalQuestionIndex)}
+                  onVideoFocus={() => { mediaFrameFocusGraceUntilRef.current = Date.now() + 1500; }}
+                  onAudioPlay={() => recordMediaPlay('audio', originalQuestionIndex)}
+                />
                 <div className="grid gap-3">
                   {displayedOptionOrder.map((originalOptionIndex, index) => {
                     const option = question.options[originalOptionIndex];
@@ -2149,7 +2195,10 @@ export const StudentDashboard = () => {
                   </Button>
                 </div>
               ) : <Tabs defaultValue={initialTestTab}>
-                <TabsList className="w-full grid" style={{ gridTemplateColumns: `repeat(${[showNewTab, showProTab, showScheduledTab, showCompletedTab].filter(Boolean).length}, minmax(0, 1fr))` }}>
+                <TabsList className="w-full grid" style={{ gridTemplateColumns: `repeat(${[showUnfinishedTab, showNewTab, showProTab, showScheduledTab, showCompletedTab].filter(Boolean).length}, minmax(0, 1fr))` }}>
+                  {showUnfinishedTab && <TabsTrigger value="unfinished" className="text-amber-800 data-[state=active]:text-amber-900">
+                    <Clock className="h-3 w-3 mr-1" />Unfinished ({unfinishedAttempts.length})
+                  </TabsTrigger>}
                   {showNewTab && <TabsTrigger value="free">New ({freeTests.length})</TabsTrigger>}
                   {showProTab && <TabsTrigger value="pro">
                     <Crown className="h-3 w-3 mr-1" />
@@ -2164,6 +2213,36 @@ export const StudentDashboard = () => {
                     Done ({completedTests.length})
                   </TabsTrigger>}
                 </TabsList>
+
+                {showUnfinishedTab && <TabsContent value="unfinished" className="space-y-4 mt-4">
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                    Your saved exam is here. Choose <strong>Resume</strong> to continue from your last saved question and timer. Finish an unfinished exam before starting another one.
+                  </div>
+                  {unfinishedAttempts.map((attempt) => {
+                    const test = tests.find((item) => item.id === attempt.testId);
+                    const total = test?.questions.length || 0;
+                    const answered = attempt.answers.filter(isAnswered).length;
+                    const remaining = attempt.remainingSeconds ?? Math.max(0, (test?.duration || 0) * 60 - attempt.timeSpent);
+                    const currentQuestion = Math.min((attempt.currentQuestionIndex || 0) + 1, Math.max(total, 1));
+                    return (
+                      <div key={attempt.id} className="rounded-lg border border-amber-200 bg-card p-4 shadow-sm">
+                        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-semibold">{test?.title || "Unfinished exam"}</h3>
+                              <Badge className="border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-100">Saved · In progress</Badge>
+                            </div>
+                            {test && <p className="text-sm text-muted-foreground">{getTestClassName(test.chapterId)} · {getCourseName(test.chapterId)} · {getChapterName(test.chapterId)}</p>}
+                            <p className="text-sm">Answered {answered} of {total} · Question {currentQuestion} of {total} · {formatTime(remaining)} left</p>
+                            <Progress value={total ? (answered / total) * 100 : 0} className="h-2" />
+                            {attempt.lastSeenAt && <p className="text-xs text-muted-foreground">Last saved {format(attempt.lastSeenAt, "PPp")}</p>}
+                          </div>
+                          {test ? renderStartButton(test, "Resume") : <p className="text-sm text-muted-foreground">This test is no longer available. Please contact your teacher.</p>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </TabsContent>}
 
                 {showNewTab && <TabsContent value="free" className="space-y-4 mt-4">
                   {freeTests.length === 0 ? (
