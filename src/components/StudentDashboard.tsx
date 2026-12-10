@@ -124,6 +124,7 @@ export const StudentDashboard = () => {
   const currentQuestionIndexRef = useRef(0);
   const activeSessionIdRef = useRef<string | null>(null);
   const [currentAttempt, setCurrentAttempt] = useState<TestAttempt | null>(null);
+  const [showAllTestHistory, setShowAllTestHistory] = useState(false);
   const [viewingAnswerSheet, setViewingAnswerSheet] = useState<{ attempt: TestAttempt; test: Test } | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
@@ -2546,9 +2547,9 @@ export const StudentDashboard = () => {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  {[...attempts]
-                    .filter((attempt) => attempt.status === 'completed')
+                  {[...completedAttempts]
                     .sort((a, b) => b.completedAt.getTime() - a.completedAt.getTime())
+                    .slice(0, showAllTestHistory ? undefined : 5)
                     .map((attempt) => {
                     const test = tests.find(t => t.id === attempt.testId);
                     return (
@@ -2581,6 +2582,15 @@ export const StudentDashboard = () => {
                     );
                     })}
                 </div>
+                {completedAttempts.length > 5 && (
+                  <Button
+                    className="mt-3 w-full"
+                    variant="outline"
+                    onClick={() => setShowAllTestHistory((showAll) => !showAll)}
+                  >
+                    {showAllTestHistory ? "Show recent 5" : `Show all ${completedAttempts.length}`}
+                  </Button>
+                )}
               </CardContent>
             </Card>
           )}
