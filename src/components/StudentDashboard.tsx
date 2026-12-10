@@ -366,7 +366,7 @@ export const StudentDashboard = () => {
         ]);
         const attemptsPromise = supabase
           .from('test_attempts')
-          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
+          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, question_media_plays, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
           .in('student_id', studentIds)
           .in('status', ['completed', 'in_progress'])
           .order('updated_at', { ascending: false })
@@ -385,7 +385,7 @@ export const StudentDashboard = () => {
         // be hidden by missing or expired browser localStorage.
         const liveAttemptsRes = await supabase
           .from('test_attempts')
-          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
+          .select('id, test_id, student_id, answers, score, completed_at, time_spent, question_times, question_media_plays, status, remaining_seconds, current_question_index, last_seen_at, updated_at, created_at')
           .in('student_id', studentIds)
           .eq('status', 'in_progress')
           .order('updated_at', { ascending: false });
@@ -460,6 +460,7 @@ export const StudentDashboard = () => {
           completedAt: new Date(a.completed_at || a.updated_at || a.created_at),
           timeSpent: a.time_spent,
           questionTimes: (a.question_times as any) || [],
+          mediaPlayCounts: (a.question_media_plays as any) || undefined,
           status: a.status === 'in_progress' ? 'in_progress' : 'completed',
           remainingSeconds: a.remaining_seconds == null ? undefined : Number(a.remaining_seconds),
           currentQuestionIndex: Number(a.current_question_index) || 0,

@@ -43,6 +43,7 @@ const StudentHistory = () => {
           completedAt: new Date(a.completed_at),
           timeSpent: a.time_spent,
           questionTimes: (a.question_times as any) || [],
+          mediaPlayCounts: (a.question_media_plays as any) || undefined,
         }));
 
         const testIds = Array.from(new Set(transformed.map((a) => a.testId)));

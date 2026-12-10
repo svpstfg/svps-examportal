@@ -44,6 +44,7 @@ export const StudentHistoryDialog = ({ studentId, studentName, open, onClose }: 
           completedAt: new Date(a.completed_at),
           timeSpent: a.time_spent,
           questionTimes: (a.question_times as any) || [],
+          mediaPlayCounts: (a.question_media_plays as any) || undefined,
           status: ((a as any).status as 'completed' | 'unfinished') || 'completed',
         }));
 
