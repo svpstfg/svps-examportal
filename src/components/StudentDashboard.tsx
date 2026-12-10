@@ -539,6 +539,40 @@ export const StudentDashboard = () => {
   }, [user, dataRevision]);
 
 
+  // Keep the dashboard's unfinished list in sync when a teacher submits an
+  // attempt from Live Monitor while the student is outside the exam screen.
+  useEffect(() => {
+    if (!student?.id) return;
+    const channel = supabase.channel(`student-attempt-status-${student.id}`)
+      .on('postgres_changes', {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'test_attempts',
+        filter: `student_id=eq.${student.id}`,
+      }, ({ new: updated }: any) => {
+        if (updated.status !== 'completed') return;
+        const completedAttempt: TestAttempt = {
+          id: updated.id,
+          testId: updated.test_id,
+          studentId: updated.student_id,
+          answers: updated.answers || [],
+          score: Number(updated.score) || 0,
+          completedAt: new Date(updated.completed_at || updated.updated_at || Date.now()),
+          timeSpent: Number(updated.time_spent) || 0,
+          questionTimes: updated.question_times || [],
+          mediaPlayCounts: updated.question_media_plays || undefined,
+          status: 'completed',
+        };
+        setAttempts((previous) => [...previous.filter((attempt) => attempt.id !== completedAttempt.id), completedAttempt]);
+        try {
+          localStorage.removeItem(RESUME_KEY(updated.student_id, updated.test_id));
+          sessionStorage.removeItem(EXAM_SESSION_KEY(updated.student_id, updated.test_id));
+        } catch { /* storage cleanup is best effort */ }
+      })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [student?.id]);
+
   useEffect(() => {
     let interval: NodeJS.Timeout;
 
