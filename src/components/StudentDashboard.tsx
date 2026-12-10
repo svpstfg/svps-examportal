@@ -1287,7 +1287,9 @@ export const StudentDashboard = () => {
         optionOrder: optionOrderRef.current,
       };
 
-      setAttempts([...attempts, attempt]);
+      // Replace the in-progress entry with this completed version so the
+      // unfinished tab updates immediately without requiring a reload.
+      setAttempts((previous) => [...previous.filter((item) => item.id !== attempt.id), attempt]);
       setCurrentAttempt(attempt);
       setIsTestActive(false);
       setShowResults(true);
@@ -2539,12 +2541,15 @@ export const StudentDashboard = () => {
           {attempts.length > 0 && (
             <Card id="test-history">
               <CardHeader>
-                <CardTitle>Recent Results</CardTitle>
+                <CardTitle>Test History ({attempts.filter((attempt) => attempt.status === 'completed').length})</CardTitle>
                 <CardDescription className="text-xs">Click to view answer sheet</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  {attempts.slice(-5).reverse().map((attempt) => {
+                  {[...attempts]
+                    .filter((attempt) => attempt.status === 'completed')
+                    .sort((a, b) => b.completedAt.getTime() - a.completedAt.getTime())
+                    .map((attempt) => {
                     const test = tests.find(t => t.id === attempt.testId);
                     return (
                       <button
@@ -2574,7 +2579,7 @@ export const StudentDashboard = () => {
                         </div>
                       </button>
                     );
-                  })}
+                    })}
                 </div>
               </CardContent>
             </Card>
