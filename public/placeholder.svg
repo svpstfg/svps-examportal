@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <defs>
+    
+    <path id="topTextPath" d="M 103,250 A 147,147 0 1,1 397,250" />
+    
+    <path id="bottomTextPath" d="M 88,250 A 162,162 0 0,0 412,250" />
+    
+    <clipPath id="innerShieldClip">
+      <path d="M 250,168 L 308,182 L 308,262 C 308,302 250,334 250,334 C 250,334 192,302 192,262 L 192,182 Z" />
+    </clipPath>
+  </defs>
+
+  
+  <circle cx="250" cy="250" r="192" fill="none" stroke="#1100F5" stroke-width="8" />
+  
+  <circle cx="250" cy="250" r="154" fill="none" stroke="#1100F5" stroke-width="58" />
+
+  
+  <circle cx="96" cy="250" r="7.5" fill="#FFFFFF" />
+  <circle cx="404" cy="250" r="7.5" fill="#FFFFFF" />
+
+  
+  <text fill="#FFFFFF" font-family="Georgia, &#39;Times New Roman&#39;, serif" font-size="25.5" letter-spacing="1.2">
+    <textPath href="#topTextPath" startOffset="50%" text-anchor="middle">
+      SKYVIEW PUBLIC SCHOOL
+    </textPath>
+  </text>
+
+  
+  <text fill="#FFFFFF" font-family="Georgia, &#39;Times New Roman&#39;, serif" font-size="24.5" letter-spacing="1.2">
+    <textPath href="#bottomTextPath" startOffset="50%" text-anchor="middle">
+      TUFANGANJ COOCHBEHAR
+    </textPath>
+  </text>
+
+  
+  <path d="M 250,157 L 318,173 L 318,264 C 318,311 250,346 250,346 C 250,346 182,311 182,264 L 182,173 Z" fill="none" stroke="#1100F5" stroke-width="5" stroke-linejoin="miter" />
+
+  
+  <g clip-path="url(#innerShieldClip)">
+    
+    <rect x="180" y="160" width="70" height="90" fill="#1100F5" />
+    
+    <rect x="250" y="160" width="70" height="90" fill="#FFFFFF" />
+    
+    <rect x="180" y="250" width="70" height="95" fill="#FFFFFF" />
+    
+    <rect x="250" y="250" width="70" height="95" fill="#1100F5" />
+
+    
+    <line x1="250" y1="160" x2="250" y2="345" stroke="#1100F5" stroke-width="2.5" />
+    <line x1="180" y1="250" x2="320" y2="250" stroke="#1100F5" stroke-width="2.5" />
+  </g>
+
+  
+  <path d="M 250,168 L 308,182 L 308,262 C 308,302 250,334 250,334 C 250,334 192,302 192,262 L 192,182 Z" fill="none" stroke="#1100F5" stroke-width="2.5" />
+
+  
+  <text x="223" y="232" fill="#FFFFFF" font-family="Georgia, &#39;Times New Roman&#39;, serif" font-size="44" text-anchor="middle">S</text>
+
+  
+  <g stroke="#1100F5" stroke-width="3.2" stroke-linecap="butt">
+    
+    <line x1="262" y1="227" x2="294" y2="227" />
+    <line x1="262" y1="220" x2="294" y2="220" />
+    
+    <line x1="278" y1="217" x2="278" y2="201" />
+    <line x1="274" y1="218" x2="264" y2="206" />
+    <line x1="282" y1="218" x2="292" y2="206" />
+  </g>
+
+  
+  <g fill="#1100F5">
+    
+    <polygon points="223,265 243,273 223,281 203,273" />
+    
+    <path d="M 211,278 L 211,285 C 211,288 235,288 235,285 L 235,278 L 223,283 Z" />
+    
+    <line x1="236" y1="275" x2="236" y2="288" stroke="#1100F5" stroke-width="1.5" />
+    <circle cx="236" cy="289" r="2" />
+  </g>
+
+  
+  <text x="277" y="294" fill="#FFFFFF" font-family="Georgia, &#39;Times New Roman&#39;, serif" font-size="38" text-anchor="middle">V</text>
+</svg>
